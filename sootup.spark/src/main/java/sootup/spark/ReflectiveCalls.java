@@ -72,6 +72,8 @@ import sootup.spark.node.ValueToNodeConversionVisitor;
  * Resolves reflective calls with the objects that reach them during on-the-fly call graph
  * construction (see {@link SparkOptions#isTypesForInvoke()}), like Soot's {@code types-for-invoke}:
  *
+ * <p>Only reflective calls in application classes are resolved.
+ *
  * <ul>
  *   <li>{@code Class.forName} with a constant class name and {@code Object.getClass} yield the
  *       {@code Class} object of the class, see {@link
@@ -135,8 +137,17 @@ class ReflectiveCalls {
     this.arrayElementField = ValueToNodeConversionVisitor.arrayElementField(identifierFactory);
   }
 
-  /** Records the reflective calls of the given method that has become reachable. */
+  /**
+   * Records the reflective calls of the given method that has become reachable. Like Soot, only the
+   * reflective calls in application classes are resolved: the library's own reflection would make
+   * large parts of the library reachable.
+   */
   void collect(@NonNull MethodSignature method, @NonNull Body body) {
+    if (!view.getClass(method.getDeclClassType())
+        .map(SootClass::isApplicationClass)
+        .orElse(false)) {
+      return;
+    }
     for (Stmt stmt : body.getStmts()) {
       if (!stmt.isInvokableStmt()) {
         continue;

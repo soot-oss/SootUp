@@ -11,9 +11,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sootup.callgraph.CallGraph;
 import sootup.core.jimple.Jimple;
+import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
 import sootup.core.types.Type;
+import sootup.java.bytecode.frontend.inputlocation.JavaClassPathAnalysisInputLocation;
+import sootup.java.core.views.JavaView;
 import sootup.spark.Engine;
 import sootup.spark.Spark;
 import sootup.spark.SparkOptions;
@@ -127,6 +130,24 @@ public class TypesForInvokeTest {
     Spark spark = spark(true);
 
     assertEquals(Set.of(receiverType), reachingTypes(spark, "l5"));
+  }
+
+  @Test
+  public void reflectiveCallsInLibraryClassesAreNotResolved() {
+    JavaView libraryView =
+        new JavaView(
+            new JavaClassPathAnalysisInputLocation(
+                "src/test/resources/pta/binary", SourceType.Library, Collections.emptyList()));
+    Spark spark =
+        Spark.builder()
+            .view(libraryView)
+            .entryPoints(Collections.singletonList(mainSig))
+            .sparkOptions(SparkOptions.builder().onFlyCallGraph(true).typesForInvoke(true).build())
+            .build();
+    Set<MethodSignature> targets = targetsFromMain(spark.getCallGraph());
+
+    assertFalse(targets.contains(receiverMethod("java.lang.Object echo(java.lang.Object)")));
+    assertFalse(targets.contains(constructor(createdType)));
   }
 
   @Test
