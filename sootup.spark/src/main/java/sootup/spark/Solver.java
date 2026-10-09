@@ -337,6 +337,17 @@ class Solver {
     List<MethodPAGStmtVisitor.PendingVirtualCall> pending = new ArrayList<>();
     Set<ResolvedVirtualCall> resolved = new HashSet<>();
     Map<MethodSignature, Body> bodies = new HashMap<>();
+    ReflectiveCalls reflectiveCalls =
+        sparkOptions.isTypesForInvoke()
+            ? new ReflectiveCalls(
+                view,
+                nodeFactory,
+                incrementalAnalysis,
+                methodLookup,
+                cg,
+                worklist,
+                staticInitializerCalls::staticInitializersOf)
+            : null;
 
     boolean changed = true;
     while (changed) {
@@ -376,6 +387,9 @@ class Solver {
               implicitCallSitesWithoutTargets.add(new CallSite(sig, call));
             }
           }
+        }
+        if (reflectiveCalls != null) {
+          reflectiveCalls.collect(sig, body);
         }
         changed = true;
       }
@@ -421,7 +435,12 @@ class Solver {
         }
       }
 
-      // 4. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
+      // 4. Resolve reflective calls against current points-to results.
+      if (reflectiveCalls != null && reflectiveCalls.resolve()) {
+        changed = true;
+      }
+
+      // 5. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
       for (CallSite site : newTargets) {
         if (addImplicitCalls(
             site.source(), bodies.get(site.source()), site.stmt(), pending, implicitCallContext)) {
@@ -429,7 +448,7 @@ class Solver {
         }
       }
 
-      // 5. At a fixpoint, calls still without targets have receivers that no analyzed code
+      // 6. At a fixpoint, calls still without targets have receivers that no analyzed code
       // creates, e.g. an executor from a library factory: ask with unknown targets once.
       if (!changed) {
         changed = implicitCallsWithoutTargets(bodies, pending);

@@ -79,6 +79,7 @@ import sootup.core.model.SootField;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ArrayType;
+import sootup.core.types.ClassType;
 import sootup.core.types.ReferenceType;
 import sootup.core.types.Type;
 import sootup.core.types.VoidType;
@@ -133,11 +134,15 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
     this.identifierFactory = identifierFactory;
     this.view = view;
     this.globalScope = globalScope(identifierFactory);
-    this.arrayElementField =
-        identifierFactory.getFieldSignature(
-            ARRAY_ELEMENT_FIELD_NAME,
-            SyntheticClassType.GLOBAL,
-            identifierFactory.getClassType("java.lang.Object"));
+    this.arrayElementField = arrayElementField(identifierFactory);
+  }
+
+  /** The pseudo field that represents all elements of an array. */
+  public static FieldSignature arrayElementField(@NonNull IdentifierFactory identifierFactory) {
+    return identifierFactory.getFieldSignature(
+        ARRAY_ELEMENT_FIELD_NAME,
+        SyntheticClassType.GLOBAL,
+        identifierFactory.getClassType("java.lang.Object"));
   }
 
   /**
@@ -182,7 +187,38 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseClassConstant(@NonNull ClassConstant constant) {
-    ignore(constant);
+    if (sparkOptions.isTypesForInvoke() && constant.isRefType()) {
+      String descriptor = constant.getValue();
+      // the value is a descriptor such as "Lpkg/Foo;": strip "L" and ";", and use dots
+      String className = descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+      this.node = classObject(identifierFactory, identifierFactory.getClassType(className));
+    } else {
+      ignore(constant);
+    }
+  }
+
+  /**
+   * The object of type {@code java.lang.Class} that represents the given class. There is one such
+   * object per class, shared by all methods. Its site is the represented class, which {@code
+   * typesForSites} must not drop.
+   */
+  public static AllocationNode classObject(
+      @NonNull IdentifierFactory identifierFactory, @NonNull ClassType representedClass) {
+    return AllocationNode.builder()
+        .type(identifierFactory.getClassType("java.lang.Class"))
+        .containingMethodSig(globalScope(identifierFactory))
+        .allocationSite(representedClass)
+        .build();
+  }
+
+  /** The class that the given object of type {@code java.lang.Class} represents, if known. */
+  public static Optional<ClassType> representedClass(@NonNull AllocationNode node) {
+    if (node.getAllocationSite() instanceof ClassType representedClass
+        && node.getType() instanceof ClassType type
+        && type.getFullyQualifiedName().equals("java.lang.Class")) {
+      return Optional.of(representedClass);
+    }
+    return Optional.empty();
   }
 
   @Override

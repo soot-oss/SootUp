@@ -1,0 +1,141 @@
+package sootup.spark.test.options;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Collections;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import sootup.callgraph.CallGraph;
+import sootup.core.jimple.Jimple;
+import sootup.core.signatures.MethodSignature;
+import sootup.core.types.ClassType;
+import sootup.core.types.Type;
+import sootup.spark.Engine;
+import sootup.spark.Spark;
+import sootup.spark.SparkOptions;
+import sootup.spark.node.AllocationNode;
+import sootup.spark.test.SparkTestUtil;
+
+/**
+ * With {@code typesForInvoke}, on-the-fly Spark resolves reflective calls with the objects that
+ * reach them, like Soot's {@code types-for-invoke}.
+ */
+public class TypesForInvokeTest {
+
+  private final ClassType mainType = SparkTestUtil.idFactory.getClassType("ReflectiveCalls");
+  private final ClassType receiverType =
+      SparkTestUtil.idFactory.getClassType("ReflectiveCalls$Receiver");
+  private final ClassType createdType =
+      SparkTestUtil.idFactory.getClassType("ReflectiveCalls$Created");
+  private final ClassType objectType = SparkTestUtil.idFactory.getClassType("java.lang.Object");
+  private final MethodSignature mainSig =
+      SparkTestUtil.idFactory.getMethodSignature(
+          mainType, SparkTestUtil.idFactory.getMainSubSignature());
+
+  @BeforeEach
+  public void reset() {
+    Engine.resetAllocCount();
+  }
+
+  private Spark spark(boolean typesForInvoke) {
+    return Spark.builder()
+        .view(SparkTestUtil.view)
+        .entryPoints(Collections.singletonList(mainSig))
+        .sparkOptions(
+            SparkOptions.builder().onFlyCallGraph(true).typesForInvoke(typesForInvoke).build())
+        .build();
+  }
+
+  private MethodSignature receiverMethod(String subSignature) {
+    return SparkTestUtil.idFactory.parseMethodSignature(
+        "<ReflectiveCalls$Receiver: " + subSignature + ">");
+  }
+
+  private MethodSignature constructor(ClassType type) {
+    return SparkTestUtil.idFactory.getMethodSignature(
+        type, "<init>", "void", Collections.emptyList());
+  }
+
+  private Set<MethodSignature> targetsFromMain(CallGraph cg) {
+    return cg.callsFrom(mainSig).stream()
+        .map(CallGraph.Call::targetMethodSignature)
+        .collect(Collectors.toSet());
+  }
+
+  private Set<Type> reachingTypes(Spark spark, String local) {
+    return spark
+        .getPointsToAnalysis()
+        .reachingObjects(Jimple.newLocal(local, objectType), mainSig)
+        .stream()
+        .map(AllocationNode::getType)
+        .collect(Collectors.toSet());
+  }
+
+  @Test
+  public void methodInvokeCallsTheFittingMethodsOfTheReceiverType() {
+    Set<MethodSignature> targets = targetsFromMain(spark(true).getCallGraph());
+
+    assertTrue(targets.contains(receiverMethod("java.lang.Object echo(java.lang.Object)")));
+    assertFalse(
+        targets.contains(receiverMethod("void noArguments()")),
+        "the argument array has one element");
+    assertFalse(
+        targets.contains(
+            receiverMethod("java.lang.Object twoArguments(java.lang.Object,java.lang.Object)")),
+        "the argument array has one element");
+    assertFalse(
+        targets.contains(receiverMethod("int primitive(int)")),
+        "an Object cannot be unboxed to an int");
+  }
+
+  @Test
+  public void methodInvokeCallsTheMethodsThatVirtualDispatchSelects() {
+    Set<MethodSignature> targets = targetsFromMain(spark(true).getCallGraph());
+
+    assertTrue(
+        targets.contains(
+            SparkTestUtil.idFactory.parseMethodSignature(
+                "<ReflectiveCalls$Greeting: java.lang.Object greet(java.lang.Object)>")),
+        "the receiver inherits the default method");
+    assertFalse(
+        targets.contains(
+            SparkTestUtil.idFactory.parseMethodSignature(
+                "<ReflectiveCalls$Base: java.lang.Object echo(java.lang.Object)>")),
+        "the receiver overrides the method of its superclass");
+  }
+
+  @Test
+  public void argumentsAndReturnValueFlowThroughMethodInvoke() {
+    // l3 = m.invoke(l1, {l2}) where echo returns its argument
+    assertEquals(Set.of(objectType), reachingTypes(spark(true), "l3"));
+  }
+
+  @Test
+  public void newInstanceInstantiatesTheClassOfForName() {
+    Spark spark = spark(true);
+
+    assertEquals(Set.of(createdType), reachingTypes(spark, "l4"));
+    assertTrue(targetsFromMain(spark.getCallGraph()).contains(constructor(createdType)));
+  }
+
+  @Test
+  public void newInstanceInstantiatesTheClassOfGetClass() {
+    Spark spark = spark(true);
+
+    assertEquals(Set.of(receiverType), reachingTypes(spark, "l5"));
+  }
+
+  @Test
+  public void reflectiveCallsAreNotResolvedByDefault() {
+    Spark spark = spark(false);
+    Set<MethodSignature> targets = targetsFromMain(spark.getCallGraph());
+
+    assertFalse(targets.contains(receiverMethod("java.lang.Object echo(java.lang.Object)")));
+    assertFalse(targets.contains(constructor(createdType)));
+    assertTrue(reachingTypes(spark, "l4").isEmpty());
+  }
+}
