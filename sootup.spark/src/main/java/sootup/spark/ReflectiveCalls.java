@@ -306,6 +306,12 @@ class ReflectiveCalls {
           }
         }
       }
+      // Without objects in the array, e.g. because the arguments come from outside the program,
+      // the static types of the values that the calling method stores into it are used, like
+      // Soot's types-for-invoke
+      if (argumentTypes.isEmpty()) {
+        argumentTypes.addAll(storedArgumentTypes(site, (Local) arguments));
+      }
     }
 
     boolean changed = false;
@@ -322,6 +328,23 @@ class ReflectiveCalls {
       }
     }
     return changed;
+  }
+
+  /**
+   * The static types of the values that the calling method stores into the given argument array of
+   * a {@code Method.invoke} call. {@code null} values have the null type.
+   */
+  private Set<Type> storedArgumentTypes(Site site, Local arguments) {
+    Set<Type> types = new HashSet<>();
+    for (Stmt stmt : site.body().getStmts()) {
+      if (stmt instanceof JAssignStmt assign
+          && assign.getLeftOp() instanceof JArrayRef arrayRef
+          && arrayRef.getBase().equals(arguments)) {
+        Value value = assign.getRightOp();
+        types.add(value instanceof NullConstant ? NullType.getInstance() : value.getType());
+      }
+    }
+    return types;
   }
 
   /**

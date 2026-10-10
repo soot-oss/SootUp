@@ -112,6 +112,40 @@ public class TypesForInvokeTest {
   }
 
   @Test
+  public void staticTypesOfStoredArgumentsSelectTheMethodsWithoutPointsToInformation() {
+    // the argument comes from the parameter of main, so no object reaches the argument array
+    MethodSignature storedMain =
+        SparkTestUtil.idFactory.getMethodSignature(
+            SparkTestUtil.idFactory.getClassType("ReflectiveStoredTypes"),
+            SparkTestUtil.idFactory.getMainSubSignature());
+    Spark spark =
+        Spark.builder()
+            .view(SparkTestUtil.view)
+            .entryPoints(Collections.singletonList(storedMain))
+            .sparkOptions(SparkOptions.builder().onFlyCallGraph(true).typesForInvoke(true).build())
+            .build();
+    Set<MethodSignature> targets =
+        spark.getCallGraph().callsFrom(storedMain).stream()
+            .map(CallGraph.Call::targetMethodSignature)
+            .collect(Collectors.toSet());
+
+    assertTrue(
+        targets.contains(
+            SparkTestUtil.idFactory.parseMethodSignature(
+                "<ReflectiveStoredTypes$Target: void takesString(java.lang.String)>")));
+    assertFalse(
+        targets.contains(
+            SparkTestUtil.idFactory.parseMethodSignature(
+                "<ReflectiveStoredTypes$Target: void takesInteger(java.lang.Integer)>")),
+        "a String is stored in the argument array");
+    assertFalse(
+        targets.contains(
+            SparkTestUtil.idFactory.parseMethodSignature(
+                "<ReflectiveStoredTypes$Target: void takesList(java.util.List)>")),
+        "a String is stored in the argument array");
+  }
+
+  @Test
   public void argumentsAndReturnValueFlowThroughMethodInvoke() {
     // l3 = m.invoke(l1, {l2}) where echo returns its argument
     assertEquals(Set.of(objectType), reachingTypes(spark(true), "l3"));
