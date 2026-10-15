@@ -250,6 +250,33 @@ public class ImplicitCallModelTest {
   }
 
   @Test
+  public void rulesWithoutInvokeTypeAreSkippedAsInSoot() throws IOException {
+    String xml =
+        """
+        <virtualedges>
+          <edge>
+            <source declaringclass="java.lang.StringBuilder" subsignature="java.lang.StringBuilder append(java.lang.Object)"/>
+            <targets><direct index="0" subsignature="java.lang.String toString()" target-position="argument"/></targets>
+          </edge>
+          <edge>
+            <source declaringclass="java.util.concurrent.Executor" invoketype="instance" subsignature="void execute(java.lang.Runnable)"/>
+            <targets><direct index="0" subsignature="void run()" target-position="argument"/></targets>
+          </edge>
+        </virtualedges>
+        """;
+    List<ImplicitCall> rules =
+        SootVirtualEdgesReader.read(
+            new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
+            view.getIdentifierFactory());
+
+    // Soot's VirtualEdgesSummaries ignores a source without invoketype
+    assertEquals(1, rules.size());
+    assertEquals(
+        sig("<java.util.concurrent.Executor: void execute(java.lang.Runnable)>"),
+        rules.get(0).source());
+  }
+
+  @Test
   public void readRulesBuildTheSameCallGraphAsTheJdkModel() throws IOException {
     String xml =
         """

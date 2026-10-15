@@ -50,6 +50,9 @@ import sootup.core.types.ClassType;
  * target-position="argument"}), with optional {@code declaringclass} and {@code parameterMappings},
  * and {@code indirect} targets with nested {@code direct} targets. Other targets, e.g. {@code
  * deferred} ones, are skipped.
+ *
+ * <p>As in Soot's {@code VirtualEdgesSummaries}, a rule whose source does not say how it is invoked
+ * ({@code invoketype="instance"} or {@code "static"}) is skipped.
  */
 public final class SootVirtualEdgesReader {
 
@@ -78,13 +81,23 @@ public final class SootVirtualEdgesReader {
     }
 
     List<ImplicitCall> rules = new ArrayList<>();
+    int withoutInvokeType = 0;
     for (Element edge : children(document.getDocumentElement(), "edge")) {
       Element source = first(edge, "source");
       Element targets = first(edge, "targets");
       if (source == null || targets == null) {
         continue;
       }
-      boolean isStatic = "static".equals(source.getAttribute("invoketype"));
+      String invokeType = source.getAttribute("invoketype");
+      if (!"instance".equals(invokeType) && !"static".equals(invokeType)) {
+        // TODO: Soot ignores these rules as well. Soot's virtualedges.xml has about 7,840 generated
+        // rules without invoketype (soot-oss/soot commit bbbfb2e6bb5), e.g., that
+        // StringBuilder.append(Object) calls toString() on its argument, so they have never been
+        // applied. Revisit once Soot decides whether they should be active.
+        withoutInvokeType++;
+        continue;
+      }
+      boolean isStatic = "static".equals(invokeType);
       MethodSignature sourceSignature;
       if (source.hasAttribute("signature")) {
         sourceSignature = identifierFactory.parseMethodSignature(source.getAttribute("signature"));
@@ -117,6 +130,9 @@ public final class SootVirtualEdgesReader {
       if (!callTargets.isEmpty()) {
         rules.add(new ImplicitCall(sourceSignature, isStatic, callTargets));
       }
+    }
+    if (withoutInvokeType > 0) {
+      logger.debug("Skipped {} virtual edges without invoketype, as Soot does", withoutInvokeType);
     }
     return rules;
   }
