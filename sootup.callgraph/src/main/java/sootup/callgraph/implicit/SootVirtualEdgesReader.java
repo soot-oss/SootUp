@@ -51,8 +51,13 @@ import sootup.core.types.ClassType;
  * and {@code indirect} targets with nested {@code direct} targets. Other targets, e.g. {@code
  * deferred} ones, are skipped.
  *
- * <p>As in Soot's {@code VirtualEdgesSummaries}, a rule whose source does not say how it is invoked
- * ({@code invoketype="instance"} or {@code "static"}) is skipped.
+ * <p>The {@code requiredType} of an edge, the type that Soot requires of the values on which the
+ * targets are called, becomes the {@link ImplicitCallTarget.Direct#declaringClass()} of the targets
+ * that do not name a class themselves.
+ *
+ * <p>Soot's {@code VirtualEdgesSummaries} rejects a source that does not say how it is invoked
+ * ({@code invoketype="instance"} or {@code "static"}), or an instance source without {@code
+ * declaringclass}; such rules are skipped.
  */
 public final class SootVirtualEdgesReader {
 
@@ -81,7 +86,7 @@ public final class SootVirtualEdgesReader {
     }
 
     List<ImplicitCall> rules = new ArrayList<>();
-    int withoutInvokeType = 0;
+    int malformed = 0;
     for (Element edge : children(document.getDocumentElement(), "edge")) {
       Element source = first(edge, "source");
       Element targets = first(edge, "targets");
@@ -89,15 +94,18 @@ public final class SootVirtualEdgesReader {
         continue;
       }
       String invokeType = source.getAttribute("invoketype");
-      if (!"instance".equals(invokeType) && !"static".equals(invokeType)) {
-        // TODO: Soot ignores these rules as well. Soot's virtualedges.xml has about 7,840 generated
-        // rules without invoketype (soot-oss/soot commit bbbfb2e6bb5), e.g., that
-        // StringBuilder.append(Object) calls toString() on its argument, so they have never been
-        // applied. Revisit once Soot decides whether they should be active.
-        withoutInvokeType++;
+      boolean isStatic = "static".equals(invokeType);
+      if ((!isStatic && !"instance".equals(invokeType))
+          || (!isStatic
+              && !source.hasAttribute("signature")
+              && source.getAttribute("declaringclass").isEmpty())) {
+        malformed++;
         continue;
       }
-      boolean isStatic = "static".equals(invokeType);
+      ClassType requiredType =
+          edge.getAttribute("requiredType").isEmpty()
+              ? null
+              : identifierFactory.getClassType(edge.getAttribute("requiredType"));
       MethodSignature sourceSignature;
       if (source.hasAttribute("signature")) {
         sourceSignature = identifierFactory.parseMethodSignature(source.getAttribute("signature"));
@@ -111,11 +119,11 @@ public final class SootVirtualEdgesReader {
       List<ImplicitCallTarget> callTargets = new ArrayList<>();
       for (Element target : children(targets, null)) {
         switch (target.getTagName()) {
-          case "direct" -> callTargets.add(direct(target, identifierFactory));
+          case "direct" -> callTargets.add(direct(target, requiredType, identifierFactory));
           case "indirect" -> {
             List<ImplicitCallTarget.Direct> nested = new ArrayList<>();
             for (Element inner : children(target, "direct")) {
-              nested.add(direct(inner, identifierFactory));
+              nested.add(direct(inner, requiredType, identifierFactory));
             }
             callTargets.add(
                 new ImplicitCallTarget.Indirect(
@@ -131,20 +139,26 @@ public final class SootVirtualEdgesReader {
         rules.add(new ImplicitCall(sourceSignature, isStatic, callTargets));
       }
     }
-    if (withoutInvokeType > 0) {
-      logger.debug("Skipped {} virtual edges without invoketype, as Soot does", withoutInvokeType);
+    if (malformed > 0) {
+      logger.warn(
+          "Skipped {} virtual edges without invoketype or declaring class, which Soot rejects",
+          malformed);
     }
     return rules;
   }
 
+  /**
+   * Reads a direct target; without a declaring class of its own, its method is looked up in the
+   * required type of the edge, if any
+   */
   private static ImplicitCallTarget.Direct direct(
-      Element target, IdentifierFactory identifierFactory) {
+      Element target, ClassType requiredType, IdentifierFactory identifierFactory) {
     MethodSubSignature subSignature =
         identifierFactory.parseMethodSubSignature(target.getAttribute("subsignature"));
     ClassType declaringClass =
         target.hasAttribute("declaringclass")
             ? identifierFactory.getClassType(target.getAttribute("declaringclass"))
-            : null;
+            : requiredType;
     Map<Integer, Integer> parameterMapping = new HashMap<>();
     Element mappings = first(target, "parameterMappings");
     if (mappings != null) {

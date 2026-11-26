@@ -250,12 +250,16 @@ public class ImplicitCallModelTest {
   }
 
   @Test
-  public void rulesWithoutInvokeTypeAreSkippedAsInSoot() throws IOException {
+  public void rulesThatSootRejectsAreSkipped() throws IOException {
     String xml =
         """
         <virtualedges>
           <edge>
             <source declaringclass="java.lang.StringBuilder" subsignature="java.lang.StringBuilder append(java.lang.Object)"/>
+            <targets><direct index="0" subsignature="java.lang.String toString()" target-position="argument"/></targets>
+          </edge>
+          <edge>
+            <source invoketype="instance" subsignature="java.lang.StringBuilder append(java.lang.Object)"/>
             <targets><direct index="0" subsignature="java.lang.String toString()" target-position="argument"/></targets>
           </edge>
           <edge>
@@ -269,7 +273,7 @@ public class ImplicitCallModelTest {
             new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
             view.getIdentifierFactory());
 
-    // Soot's VirtualEdgesSummaries ignores a source without invoketype
+    // Soot's VirtualEdgesSummaries rejects a source without invoketype or declaring class
     assertEquals(1, rules.size());
     assertEquals(
         sig("<java.util.concurrent.Executor: void execute(java.lang.Runnable)>"),
@@ -297,5 +301,34 @@ public class ImplicitCallModelTest {
           Set.of(callSite("<java.util.concurrent.Executor: void execute(java.lang.Runnable)>")),
           callSitesOf(cg, "<im.Task: void run()>"));
     }
+  }
+
+  @Test
+  public void requiredTypeIsTheDeclaringClassOfTargetsWithoutOne() throws IOException {
+    String xml =
+        """
+        <virtualedges>
+          <edge type="EXECUTOR" requiredType="java.lang.Runnable">
+            <source declaringclass="java.util.concurrent.Executor" invoketype="instance" subsignature="void execute(java.lang.Runnable)"/>
+            <targets>
+              <direct index="0" subsignature="void run()" target-position="argument"/>
+              <direct index="0" declaringclass="im.Task" subsignature="void run()" target-position="argument"/>
+            </targets>
+          </edge>
+        </virtualedges>
+        """;
+    List<ImplicitCallTarget> targets =
+        SootVirtualEdgesReader.read(
+                new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
+                view.getIdentifierFactory())
+            .get(0)
+            .targets();
+    assertEquals(
+        view.getIdentifierFactory().getClassType("java.lang.Runnable"),
+        ((ImplicitCallTarget.Direct) targets.get(0)).declaringClass());
+    // a declaring class of the target itself takes precedence
+    assertEquals(
+        view.getIdentifierFactory().getClassType("im.Task"),
+        ((ImplicitCallTarget.Direct) targets.get(1)).declaringClass());
   }
 }
