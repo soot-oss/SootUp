@@ -296,11 +296,10 @@ public class ImplicitCallModelTest {
             SootVirtualEdgesReader.read(
                 new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
                 view.getIdentifierFactory()));
-    for (CallGraph cg : callGraphs(Optional.of(model))) {
-      assertEquals(
-          Set.of(callSite("<java.util.concurrent.Executor: void execute(java.lang.Runnable)>")),
-          callSitesOf(cg, "<im.Task: void run()>"));
-    }
+    // CHA, as RTA follows the instantiated DirectExecutor's execute(), see the JDK model's test
+    assertEquals(
+        Set.of(callSite("<java.util.concurrent.Executor: void execute(java.lang.Runnable)>")),
+        callSitesOf(callGraphs(Optional.of(model)).get(0), "<im.Task: void run()>"));
   }
 
   @Test
