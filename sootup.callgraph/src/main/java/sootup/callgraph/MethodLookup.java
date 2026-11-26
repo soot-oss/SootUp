@@ -22,13 +22,18 @@ package sootup.callgraph;
  * #L%
  */
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.core.model.MemberResolution;
+import sootup.core.model.SootClass;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.MethodSubSignature;
@@ -62,6 +67,7 @@ public final class MethodLookup {
 
   @NonNull private final View view;
   @NonNull private final TypeHierarchy typeHierarchy;
+  @NonNull private final ClassType objectType;
 
   @NonNull
   private final Map<ClassType, Map<MethodSubSignature, Optional<SootMethod>>> cache =
@@ -71,11 +77,20 @@ public final class MethodLookup {
   private final Map<ClassType, Map<MethodSignature, Optional<SootMethod>>> selectionCache =
       new ConcurrentHashMap<>();
 
+  /** Per receiver class: whether it may receive calls that name a class, see {@link #mayReceive} */
+  @NonNull
+  private final Map<ClassType, Map<ClassType, Boolean>> receiverCache = new ConcurrentHashMap<>();
+
+  /** Per class: whether all of its superclasses and superinterfaces are in the view */
+  @NonNull
+  private final Map<ClassType, Boolean> completeSupertypesCache = new ConcurrentHashMap<>();
+
   private volatile long cacheModCount;
 
   public MethodLookup(@NonNull View view) {
     this.view = view;
     this.typeHierarchy = view.getTypeHierarchy();
+    this.objectType = view.getIdentifierFactory().getClassType("java.lang.Object");
     this.cacheModCount = typeHierarchy.getModificationCount();
   }
 
@@ -124,9 +139,18 @@ public final class MethodLookup {
    * Virtual dispatch of the call {@code sig} on a receiver of class {@code receiver}: resolves
    * {@code sig}, then {@link #select selects}. If {@code sig} does not resolve, e.g. because its
    * class is not in the view, falls back to {@link #findConcrete(ClassType, MethodSubSignature)}.
+   *
+   * <p>Empty if the receiver cannot be at a call that names the class of {@code sig}: the JVM runs
+   * such a call only on instances of that class and its subtypes. Points-to analyses can still pair
+   * a call with an unrelated receiver class, e.g. through a local whose declared type is wider than
+   * the parameter it is passed to. A receiver whose superclasses or superinterfaces are not all in
+   * the view is not excluded, since it may be a subtype through the missing ones.
    */
   @NonNull
   public Optional<SootMethod> dispatch(@NonNull ClassType receiver, @NonNull MethodSignature sig) {
+    if (!mayReceive(receiver, sig.getDeclClassType())) {
+      return Optional.empty();
+    }
     Optional<SootMethod> resolved = find(sig);
     if (resolved.isEmpty()) {
       return findConcrete(receiver, sig.getSubSignature());
@@ -134,11 +158,73 @@ public final class MethodLookup {
     return select(receiver, resolved.get());
   }
 
+  /**
+   * Whether an instance of {@code receiver} can be the receiver of a call that names {@code
+   * referenced}: true unless both are in the view, {@code receiver} is not a subtype of {@code
+   * referenced}, and all supertypes of {@code receiver} are in the view. Cached.
+   */
+  private boolean mayReceive(@NonNull ClassType receiver, @NonNull ClassType referenced) {
+    if (receiver.equals(referenced)) {
+      return true;
+    }
+    dropCachesIfHierarchyChanged();
+    Map<ClassType, Boolean> perClass = receiverCache.get(receiver);
+    if (perClass == null) {
+      perClass = new ConcurrentHashMap<>(4);
+      Map<ClassType, Boolean> prev = receiverCache.putIfAbsent(receiver, perClass);
+      if (prev != null) {
+        perClass = prev;
+      }
+    }
+    Boolean result = perClass.get(referenced);
+    if (result == null) {
+      result =
+          !typeHierarchy.contains(receiver)
+              || !typeHierarchy.contains(referenced)
+              || typeHierarchy.isSubtype(referenced, receiver)
+              || !hasCompleteSupertypes(receiver);
+      perClass.put(referenced, result);
+    }
+    return result;
+  }
+
+  /**
+   * Whether all superclasses and superinterfaces of {@code type} are in the view, apart from {@code
+   * java.lang.Object}, through which no class is a subtype of another. Cached.
+   */
+  private boolean hasCompleteSupertypes(@NonNull ClassType type) {
+    Boolean cached = completeSupertypesCache.get(type);
+    if (cached != null) {
+      return cached;
+    }
+    boolean complete = true;
+    Set<ClassType> visited = new HashSet<>();
+    Deque<ClassType> worklist = new ArrayDeque<>();
+    worklist.add(type);
+    while (complete && !worklist.isEmpty()) {
+      ClassType current = worklist.poll();
+      if (!visited.add(current) || current.equals(objectType)) {
+        continue;
+      }
+      Optional<? extends SootClass> sootClass = view.getClass(current);
+      if (sootClass.isEmpty()) {
+        complete = false;
+      } else {
+        sootClass.get().getSuperclass().ifPresent(worklist::add);
+        worklist.addAll(sootClass.get().getInterfaces());
+      }
+    }
+    completeSupertypesCache.put(type, complete);
+    return complete;
+  }
+
   private void dropCachesIfHierarchyChanged() {
     long modCount = typeHierarchy.getModificationCount();
     if (modCount != cacheModCount) {
       cache.clear();
       selectionCache.clear();
+      receiverCache.clear();
+      completeSupertypesCache.clear();
       cacheModCount = modCount;
     }
   }

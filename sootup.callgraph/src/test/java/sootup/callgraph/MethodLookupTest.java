@@ -2,12 +2,16 @@ package sootup.callgraph;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import sootup.core.model.SootMethod;
+import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.java.bytecode.frontend.inputlocation.DefaultRuntimeAnalysisInputLocation;
+import sootup.java.bytecode.frontend.inputlocation.JavaClassPathAnalysisInputLocation;
 import sootup.java.core.JavaIdentifierFactory;
 import sootup.java.core.views.JavaView;
 
@@ -129,5 +133,81 @@ public class MethodLookupTest {
           find(lookup, s),
           s);
     }
+  }
+
+  private static Optional<MethodSignature> dispatch(
+      MethodLookup lookup, String receiver, String sig) {
+    return lookup
+        .dispatch(lookup.getView().getIdentifierFactory().getClassType(receiver), sig(sig))
+        .map(SootMethod::getSignature);
+  }
+
+  /** The receivers of {@code callgraph/MethodLookup}, whose class {@code ml.Missing} is absent */
+  private static MethodLookup dispatchFixture() {
+    return new MethodLookup(
+        new JavaView(
+            List.of(
+                new DefaultRuntimeAnalysisInputLocation(
+                    SourceType.Library, Collections.emptyList()),
+                new JavaClassPathAnalysisInputLocation(
+                    "src/test/resources/callgraph/MethodLookup/binary",
+                    SourceType.Application,
+                    Collections.emptyList()))));
+  }
+
+  @Test
+  public void dispatchRefusesReceiversThatCannotBeAtTheCall() {
+    // the JVM runs a call that names List only on Lists, String.isEmpty() is not selected
+    MethodLookup lookup = new MethodLookup(view);
+    assertEquals(
+        Optional.empty(),
+        dispatch(lookup, "java.lang.String", "<java.util.List: boolean isEmpty()>"));
+    MethodLookup fixture = dispatchFixture();
+    assertEquals(
+        Optional.empty(),
+        dispatch(
+            fixture,
+            "ml.Unrelated",
+            "<java.util.concurrent.Executor: void execute(java.lang.Runnable)>"));
+    assertEquals(
+        Optional.empty(), dispatch(fixture, "ml.B", "<ml.C: void execute(java.lang.Runnable)>"));
+    // without the runtime, java.lang.Object is missing, which does not make B a C
+    MethodLookup withoutRuntime =
+        new MethodLookup(
+            new JavaView(
+                new JavaClassPathAnalysisInputLocation(
+                    "src/test/resources/callgraph/MethodLookup/binary")));
+    assertEquals(
+        Optional.empty(),
+        dispatch(withoutRuntime, "ml.B", "<ml.C: void execute(java.lang.Runnable)>"));
+  }
+
+  @Test
+  public void dispatchSelectsAnImplementationInheritedFromAnotherClass() {
+    // C implements Executor with the execute(Runnable) of its superclass B, which is no Executor
+    MethodLookup fixture = dispatchFixture();
+    Optional<MethodSignature> inherited =
+        Optional.of(sig("<ml.B: void execute(java.lang.Runnable)>"));
+    assertEquals(
+        inherited,
+        dispatch(
+            fixture, "ml.C", "<java.util.concurrent.Executor: void execute(java.lang.Runnable)>"));
+    assertEquals(inherited, dispatch(fixture, "ml.C", "<ml.C: void execute(java.lang.Runnable)>"));
+  }
+
+  @Test
+  public void dispatchKeepsReceiversWithSupertypesOutsideTheView() {
+    MethodLookup fixture = dispatchFixture();
+    // Orphan may be an Executor through its superclass Missing, which is not in the view
+    assertEquals(
+        Optional.of(sig("<ml.Orphan: void execute(java.lang.Runnable)>")),
+        dispatch(
+            fixture,
+            "ml.Orphan",
+            "<java.util.concurrent.Executor: void execute(java.lang.Runnable)>"));
+    // the class that the call names is not in the view
+    assertEquals(
+        Optional.of(sig("<ml.Unrelated: void execute(java.lang.Runnable)>")),
+        dispatch(fixture, "ml.Unrelated", "<does.not.Exist: void execute(java.lang.Runnable)>"));
   }
 }
