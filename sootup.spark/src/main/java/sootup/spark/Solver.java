@@ -28,7 +28,6 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -98,8 +97,7 @@ class Solver {
    * OTF mode: the virtual calls that may have implicit invocations, with the method that contains
    * them, until points-to reaches a fixpoint.
    */
-  private Map<InvokableStmt, MethodSignature> implicitCallSitesWithoutTargets =
-      new LinkedHashMap<>();
+  private Set<CallSite> implicitCallSitesWithoutTargets = new LinkedHashSet<>();
 
   /** OTF mode: synthetic statement of an implicit invocation -> the statement causing it. */
   private Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
@@ -238,20 +236,18 @@ class Solver {
   private boolean implicitCallsWithoutTargets(
       Map<MethodSignature, Body> bodies, List<MethodPAGStmtVisitor.PendingVirtualCall> pending) {
     boolean added = false;
-    List<Map.Entry<InvokableStmt, MethodSignature>> sites =
-        new ArrayList<>(implicitCallSitesWithoutTargets.entrySet());
-    implicitCallSitesWithoutTargets.clear();
-    for (Map.Entry<InvokableStmt, MethodSignature> site : sites) {
-      if (callTargetsAt(site.getValue(), site.getKey()).isEmpty()) {
+    for (CallSite site : implicitCallSitesWithoutTargets) {
+      if (callTargetsAt(site.source(), site.stmt()).isEmpty()) {
         added |=
             addImplicitCalls(
-                site.getValue(),
-                bodies.get(site.getValue()),
-                site.getKey(),
+                site.source(),
+                bodies.get(site.source()),
+                site.stmt(),
                 pending,
                 unknownTargetsContext);
       }
     }
+    implicitCallSitesWithoutTargets.clear();
     return added;
   }
 
@@ -343,7 +339,7 @@ class Solver {
             addImplicitCalls(sig, body, call, pending, implicitCallContext);
             if (virtualCall(call).isPresent()
                 && implicitCallModel.mayApply(implicitCallContext, call)) {
-              implicitCallSitesWithoutTargets.put(call, sig);
+              implicitCallSitesWithoutTargets.add(new CallSite(sig, call));
             }
           }
         }

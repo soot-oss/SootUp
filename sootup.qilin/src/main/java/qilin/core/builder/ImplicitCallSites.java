@@ -165,9 +165,10 @@ public class ImplicitCallSites {
    */
   public boolean withoutTargets() {
     boolean added = false;
-    for (InvokableStmt stmt : new ArrayList<>(notAskedWithoutTargets)) {
+    for (InvokableStmt stmt : notAskedWithoutTargets) {
       Site site = sites.get(stmt);
-      if (site.targets == null || site.targets.isEmpty()) {
+      // onEdge creates the targets with the first target of the call
+      if (site.targets == null) {
         int before = site.invokes.size();
         addInvokes(stmt, site, model.resolve(unknownTargets, site.body, stmt));
         added |= site.invokes.size() > before;

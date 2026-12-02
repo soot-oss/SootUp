@@ -135,8 +135,10 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * is done: those still without targets then are asked again with unknown targets.
    */
   @NonNull
-  private final Map<InvokableStmt, SootMethod> implicitCallSitesWithoutTargets =
-      new LinkedHashMap<>();
+  private final Set<ImplicitCallSite> implicitCallSitesWithoutTargets = new LinkedHashSet<>();
+
+  /** A virtual call statement that may have implicit invocations, with the method containing it */
+  private record ImplicitCallSite(SootMethod source, InvokableStmt stmt) {}
 
   /** Creates a new call graph algorithm using the given view. */
   protected AbstractCallGraphAlgorithm(@NonNull View view) {
@@ -776,10 +778,8 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
             methodLookup,
             this::isAnalyzed,
             (caller, stmt) -> CallTargets.known(callTargetsAt(cg, caller, stmt)));
-    if (isVirtualCall(invokableStmt)
-        && implicitCallModel.mayApply(context, invokableStmt)
-        && !implicitCallSitesWithoutTargets.containsKey(invokableStmt)) {
-      implicitCallSitesWithoutTargets.put(invokableStmt, sourceMethod);
+    if (isVirtualCall(invokableStmt) && implicitCallModel.mayApply(context, invokableStmt)) {
+      implicitCallSitesWithoutTargets.add(new ImplicitCallSite(sourceMethod, invokableStmt));
     }
     resolveImplicitCalls(sourceMethod, body, invokableStmt, context, add);
   }
@@ -816,23 +816,20 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
     ImplicitCallContext unknownTargets =
         ImplicitCallContext.of(
             methodLookup, this::isAnalyzed, (caller, stmt) -> CallTargets.unknown());
-    List<Map.Entry<InvokableStmt, SootMethod>> sites =
-        new ArrayList<>(implicitCallSitesWithoutTargets.entrySet());
-    for (Map.Entry<InvokableStmt, SootMethod> site : sites) {
-      InvokableStmt stmt = site.getKey();
-      SootMethod sourceMethod = site.getValue();
-      if (implicitCallSitesWithoutTargets.remove(stmt) == null
-          || !callTargetsAt(cg, sourceMethod.getSignature(), stmt).isEmpty()) {
+    for (ImplicitCallSite site : implicitCallSitesWithoutTargets) {
+      SootMethod sourceMethod = site.source();
+      if (!callTargetsAt(cg, sourceMethod.getSignature(), site.stmt()).isEmpty()) {
         continue;
       }
       resolveImplicitCalls(
           sourceMethod,
           getBody(sourceMethod),
-          stmt,
+          site.stmt(),
           unknownTargets,
           (implicitStmt, target) ->
               addResolvedCall(sourceMethod, target, implicitStmt, cg, frontier));
     }
+    implicitCallSitesWithoutTargets.clear();
     return !frontier.workList.isEmpty();
   }
 
