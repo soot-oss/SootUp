@@ -160,8 +160,8 @@ public class Body implements HasPosition {
     // the \@parameter-assignments follow the \@this-assignment
     int index = (getThisStmt() == null ? 0 : 1) + i;
     if (index >= startingStmts.size()) {
-      // the starting block ends before the position of parameter i
-      throw notAssignedAtItsPosition(i);
+      IllegalStateException parameterIndexComesAfterStartingBlock = notAssignedAtItsPosition(i);
+      throw parameterIndexComesAfterStartingBlock;
     }
     return parameterLocal(startingStmts.get(index), i);
   }
@@ -180,8 +180,9 @@ public class Body implements HasPosition {
     // the \@parameter-assignments follow the \@this-assignment
     int first = getThisStmt() == null ? 0 : 1;
     if (first + parameterCount > startingStmts.size()) {
-      // the starting block ends before the position of the first parameter not in it
-      throw notAssignedAtItsPosition(Math.max(0, startingStmts.size() - first));
+      IllegalStateException firstParameterIndexComesAfterStartingBlock =
+          notAssignedAtItsPosition(Math.max(0, startingStmts.size() - first));
+      throw firstParameterIndexComesAfterStartingBlock;
     }
     List<Stmt> parameterStmts = startingStmts.subList(first, first + parameterCount);
     final List<Local> retVal = new ArrayList<>(parameterCount);
@@ -201,7 +202,8 @@ public class Body implements HasPosition {
         return identityStmt.getLeftOp();
       }
     }
-    throw notAssignedAtItsPosition(i);
+    IllegalStateException stmtIsNotTheParameterAssignment = notAssignedAtItsPosition(i);
+    throw stmtIsNotTheParameterAssignment;
   }
 
   /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
