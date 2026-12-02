@@ -22,10 +22,14 @@ package sootup.spark;
  * #L%
  */
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,6 +39,8 @@ import org.graph4j.Digraph;
 import org.graph4j.Edge;
 import org.graph4j.EdgeIterator;
 import sootup.core.jimple.common.Value;
+import sootup.core.model.MemberResolution;
+import sootup.core.model.SootField;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.Type;
@@ -56,6 +62,8 @@ import sootup.spark.node.Node;
  *       value may point to.
  *   <li>{@link #aliases(Value, MethodSignature)} — the set of PAG vertices whose points-to set
  *       intersects the query value's.
+ *   <li>{@link #reachingObjects(Set, FieldSignature)} — the set of {@link AllocationNode}s that a
+ *       field of given objects may point to.
  *   <li>{@link #reachingTypes(Value, MethodSignature)} — the set of run-time {@link Type}s induced
  *       by the points-to set.
  * </ul>
@@ -71,10 +79,15 @@ public class PointsToAnalysis {
   private final Map<Node, Set<AllocationNode>> pointsTo = new HashMap<>();
   private final Map<HeapKey, Set<AllocationNode>> heap = new HashMap<>();
 
+  /**
+   * With {@code SparkOptions#isSimplifySccs()}, the node that stands for each other node of its
+   * strongly connected component of assignment edges. A node that is not a key stands for itself.
+   */
+  private final Map<Node, Node> representatives = new HashMap<>();
+
   private PointsToAnalysis(Solver solver) {
     this.solver = solver;
-    this.nodeFactory =
-        new NodeFactory(solver.getSparkOptions(), solver.getView().getIdentifierFactory());
+    this.nodeFactory = new NodeFactory(solver.getSparkOptions(), solver.getView());
   }
 
   /**
@@ -117,6 +130,38 @@ public class PointsToAnalysis {
       @NonNull Value value, @NonNull MethodSignature containingMethodSig) {
     Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);
     return node.map(this::reachingObjectsOfNode).orElse(Collections.emptySet());
+  }
+
+  /**
+   * Returns the set of allocation sites that the given field of the given objects may point to,
+   * i.e. the union of {@code heap[o, field]} over each {@code o} in {@code objects}. Together with
+   * {@link #reachingObjects(Value, MethodSignature)}, this follows chains of field accesses such as
+   * {@code b.f.g}.
+   *
+   * <p>In field-based mode ({@code SparkOptions#isIgnoreBaseObjects()}) the field is one global
+   * variable, so the result is what it points to, whatever the objects, as in Soot.
+   *
+   * @param objects the allocation sites whose field is queried
+   * @param field the field, also as referenced through a subclass of the class that declares it
+   * @return the allocation sites that the field may point to
+   */
+  public Set<AllocationNode> reachingObjects(
+      @NonNull Set<AllocationNode> objects, @NonNull FieldSignature field) {
+    FieldSignature declared =
+        MemberResolution.resolveField(solver.getView(), field)
+            .<FieldSignature>map(SootField::getSignature)
+            .orElse(field);
+    if (solver.getSparkOptions().isIgnoreBaseObjects()) {
+      return new LinkedHashSet<>(ptsOf(nodeFactory.globalField(declared)));
+    }
+    Set<AllocationNode> result = new LinkedHashSet<>();
+    for (AllocationNode o : objects) {
+      Set<AllocationNode> stored = heap.get(new HeapKey(o, declared));
+      if (stored != null) {
+        result.addAll(stored);
+      }
+    }
+    return result;
   }
 
   /**
@@ -191,6 +236,9 @@ public class PointsToAnalysis {
 
   private void propagate() {
     Digraph<Node, PAGEdge> g = solver.getPag().getDelegate();
+    if (solver.getSparkOptions().isSimplifySccs()) {
+      collapseAssignmentCycles(g);
+    }
 
     // Seed via ALLOCATION edges: pts(target) |= {source}
     EdgeIterator<PAGEdge> seedIt = g.edgeIterator();
@@ -213,7 +261,11 @@ public class PointsToAnalysis {
         Node src = g.getVertexLabel(edge.source());
         Node tgt = g.getVertexLabel(edge.target());
         switch (e.getEdgeType()) {
-          case ASSIGNMENT -> changed |= unionInto(pointsTo, tgt, ptsOf(src));
+          case ASSIGNMENT -> {
+            if (!representative(src).equals(representative(tgt))) {
+              changed |= unionInto(tgt, ptsOf(src));
+            }
+          }
           case STORE -> {
             if (tgt instanceof InstanceFieldRefNode ifr) {
               Set<AllocationNode> srcPts = ptsOf(src);
@@ -232,7 +284,7 @@ public class PointsToAnalysis {
               for (AllocationNode o : new ArrayList<>(ptsOf(ifr.getBase()))) {
                 Set<AllocationNode> stored = heap.get(new HeapKey(o, ifr.getField()));
                 if (stored != null && !stored.isEmpty()) {
-                  changed |= unionInto(pointsTo, tgt, stored);
+                  changed |= unionInto(tgt, stored);
                 }
               }
             }
@@ -243,21 +295,112 @@ public class PointsToAnalysis {
         }
       }
     }
+    // every node of a collapsed component shares the set of its representative
+    representatives.forEach(
+        (node, representative) -> {
+          Set<AllocationNode> pts = pointsTo.get(representative);
+          if (pts != null) {
+            pointsTo.put(node, pts);
+          }
+        });
+  }
+
+  /**
+   * Lets one node stand for each strongly connected component of assignment edges, like Soot's
+   * {@code SCCCollapser}: the nodes of such a cycle always get the same points-to set, so it is
+   * propagated once instead of around the cycle. Soot merges only nodes of the same type, unless
+   * {@code ignore-types-for-sccs} is set, because it filters points-to sets by the declared type of
+   * each node; this propagation does not filter them, so collapsing does not change any result.
+   */
+  private void collapseAssignmentCycles(Digraph<Node, PAGEdge> g) {
+    Map<Integer, List<Integer>> successors = new HashMap<>();
+    EdgeIterator<PAGEdge> it = g.edgeIterator();
+    while (it.hasNext()) {
+      Edge<PAGEdge> edge = it.next();
+      if (edge.label().getEdgeType() == PAGEdge.EdgeType.ASSIGNMENT
+          && edge.source() != edge.target()) {
+        successors.computeIfAbsent(edge.source(), v -> new ArrayList<>()).add(edge.target());
+      }
+    }
+
+    // Tarjan's algorithm, with an explicit stack of (vertex, next successor) frames
+    Map<Integer, Integer> index = new HashMap<>();
+    Map<Integer, Integer> lowLink = new HashMap<>();
+    Deque<Integer> component = new ArrayDeque<>();
+    Set<Integer> onComponentStack = new HashSet<>();
+    Deque<int[]> frames = new ArrayDeque<>();
+    for (int root : successors.keySet()) {
+      if (index.containsKey(root)) {
+        continue;
+      }
+      frames.push(enter(root, index, lowLink, component, onComponentStack));
+      while (!frames.isEmpty()) {
+        int[] frame = frames.peek();
+        int v = frame[0];
+        List<Integer> out = successors.getOrDefault(v, List.of());
+        if (frame[1] < out.size()) {
+          int w = out.get(frame[1]++);
+          if (!index.containsKey(w)) {
+            frames.push(enter(w, index, lowLink, component, onComponentStack));
+          } else if (onComponentStack.contains(w)) {
+            lowLink.put(v, Math.min(lowLink.get(v), index.get(w)));
+          }
+          continue;
+        }
+        frames.pop();
+        if (!frames.isEmpty()) {
+          int parent = frames.peek()[0];
+          lowLink.put(parent, Math.min(lowLink.get(parent), lowLink.get(v)));
+        }
+        if (lowLink.get(v).equals(index.get(v))) {
+          Node representative = g.getVertexLabel(v);
+          int w;
+          do {
+            w = component.pop();
+            onComponentStack.remove(w);
+            if (w != v) {
+              representatives.put(g.getVertexLabel(w), representative);
+            }
+          } while (w != v);
+        }
+      }
+    }
+  }
+
+  private static int[] enter(
+      int v,
+      Map<Integer, Integer> index,
+      Map<Integer, Integer> lowLink,
+      Deque<Integer> component,
+      Set<Integer> onComponentStack) {
+    int number = index.size();
+    index.put(v, number);
+    lowLink.put(v, number);
+    component.push(v);
+    onComponentStack.add(v);
+    return new int[] {v, 0};
+  }
+
+  private Node representative(Node n) {
+    if (representatives.isEmpty()) {
+      // no cycles collapsed: each node stands for itself
+      return n;
+    }
+    return representatives.getOrDefault(n, n);
   }
 
   private Set<AllocationNode> ptsOf(Node n) {
-    Set<AllocationNode> s = pointsTo.get(n);
+    Set<AllocationNode> s = pointsTo.get(representative(n));
     return s == null ? Collections.emptySet() : s;
   }
 
   private boolean addPts(Node n, AllocationNode a) {
-    return pointsTo.computeIfAbsent(n, k -> new LinkedHashSet<>()).add(a);
+    return pointsTo.computeIfAbsent(representative(n), k -> new LinkedHashSet<>()).add(a);
   }
 
-  private static boolean unionInto(
-      Map<Node, Set<AllocationNode>> map, Node n, Set<AllocationNode> incoming) {
+  private boolean unionInto(Node n, Set<AllocationNode> incoming) {
     if (incoming.isEmpty()) return false;
-    return map.computeIfAbsent(n, k -> new LinkedHashSet<>()).addAll(incoming);
+    return pointsTo.computeIfAbsent(representative(n), k -> new LinkedHashSet<>()).addAll(incoming);
   }
 
   private boolean unionIntoHeap(

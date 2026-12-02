@@ -29,6 +29,7 @@ import lombok.NonNull;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
+import org.jspecify.annotations.Nullable;
 import sootup.core.IdentifierFactory;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
@@ -73,10 +74,15 @@ import sootup.core.jimple.common.expr.JUshrExpr;
 import sootup.core.jimple.common.expr.JXorExpr;
 import sootup.core.jimple.common.ref.*;
 import sootup.core.jimple.visitor.AbstractValueVisitor;
+import sootup.core.model.MemberResolution;
+import sootup.core.model.SootField;
+import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ArrayType;
-import sootup.core.types.ClassType;
+import sootup.core.types.ReferenceType;
+import sootup.core.types.Type;
 import sootup.core.types.VoidType;
+import sootup.core.views.View;
 import sootup.spark.Engine;
 import sootup.spark.SparkOptions;
 
@@ -97,21 +103,55 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
   final SparkOptions sparkOptions;
   final IdentifierFactory identifierFactory;
   final MethodSignature globalScope;
+  final FieldSignature arrayElementField;
+
+  /**
+   * Name of the pseudo field that represents all elements of an array; no Java field can have it
+   */
+  public static final String ARRAY_ELEMENT_FIELD_NAME = "<arrayElement>";
+
+  final @Nullable View view;
   Node node;
 
   public ValueToNodeConversionVisitor(
       MethodSignature containingMethodSig,
       SparkOptions sparkOptions,
       @NonNull IdentifierFactory identifierFactory) {
+    this(containingMethodSig, sparkOptions, identifierFactory, null);
+  }
+
+  /**
+   * @param view if not null, field references are resolved to the declared fields in this view
+   */
+  public ValueToNodeConversionVisitor(
+      MethodSignature containingMethodSig,
+      SparkOptions sparkOptions,
+      @NonNull IdentifierFactory identifierFactory,
+      @Nullable View view) {
     this.containingMethodSig = containingMethodSig;
     this.sparkOptions = sparkOptions;
     this.identifierFactory = identifierFactory;
-    this.globalScope =
-        identifierFactory.getMethodSignature(
-            identifierFactory.getClassType("GLOBAL", "sootup.global"),
-            "GLOBAL_SCOPE",
-            VoidType.getInstance(),
-            Collections.emptyList());
+    this.view = view;
+    this.globalScope = globalScope(identifierFactory);
+    this.arrayElementField =
+        identifierFactory.getFieldSignature(
+            ARRAY_ELEMENT_FIELD_NAME,
+            SyntheticClassType.GLOBAL,
+            identifierFactory.getClassType("java.lang.Object"));
+  }
+
+  /**
+   * Resolves a field reference to the declared field, so that all references to a field share one
+   * field node regardless of the class through which the field is accessed. References that cannot
+   * be resolved, or are converted without a view, are kept as they are.
+   */
+  private FieldSignature resolve(FieldSignature reference) {
+    if (view == null) {
+      return reference;
+    }
+    return MemberResolution.resolveField(view, reference)
+        .<FieldSignature>map(SootField::getSignature)
+        .orElse(reference);
   }
 
   /**
@@ -131,7 +171,8 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseNewArrayExpr(@NonNull JNewArrayExpr expr) {
-    ignore(expr);
+    // an array is an object: references stored in its elements flow through it
+    allocate(expr.getType());
   }
 
   @Override
@@ -311,78 +352,119 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseNewMultiArrayExpr(@NonNull JNewMultiArrayExpr expr) {
-    // TODO: wip
-    defaultCaseValue(expr);
+    // the outermost array; NodeFactory#createInnerArrayEdges models the arrays it contains
+    allocate(expr.getType());
   }
 
   @Override
   public void caseNewExpr(@NonNull JNewExpr expr) {
+    allocate(expr.getType());
+  }
+
+  private void allocate(@NonNull Type type) {
+    this.node = allocation(type);
+  }
+
+  /** Returns a new allocation node of the given type in the containing method. */
+  @NonNull
+  public AllocationNode allocation(@NonNull Type type) {
     AllocationNode.AllocationNodeBuilder<?, ?> builder =
-        AllocationNode.builder().type(expr.getType()).containingMethodSig(containingMethodSig);
+        AllocationNode.builder().type(type).containingMethodSig(containingMethodSig);
     if (!sparkOptions.isTypesForSites()) {
       builder.allocationSite(Engine.incrementAndGetAllocCount());
     }
-    this.node = builder.build();
+    return builder.build();
   }
 
   @Override
   public void caseStaticFieldRef(@NonNull JStaticFieldRef ref) {
-    this.node =
-        StaticFieldRefNode.builder()
-            .field(ref.getFieldSignature())
-            .type(ref.getFieldSignature().getDeclClassType())
-            .containingMethodSig(containingMethodSig)
-            .build();
+    this.node = globalField(resolve(ref.getFieldSignature()), globalScope);
+  }
+
+  /** The pseudo method that global nodes, e.g. those of static fields, belong to. */
+  @NonNull
+  public static MethodSignature globalScope(@NonNull IdentifierFactory identifierFactory) {
+    return identifierFactory.getMethodSignature(
+        SyntheticClassType.GLOBAL, "GLOBAL_SCOPE", VoidType.getInstance(), Collections.emptyList());
+  }
+
+  /**
+   * The node of a field that is one global variable, shared by all methods: a static field, or any
+   * field in field-based mode ({@code SparkOptions#isIgnoreBaseObjects()}). Writes and reads of it
+   * are assignments.
+   *
+   * @param globalScope see {@link #globalScope(IdentifierFactory)}
+   */
+  @NonNull
+  public static StaticFieldRefNode globalField(
+      @NonNull FieldSignature field, @NonNull MethodSignature globalScope) {
+    return StaticFieldRefNode.builder()
+        .field(field)
+        .type(field.getType())
+        .containingMethodSig(globalScope)
+        .build();
   }
 
   @Override
   public void caseInstanceFieldRef(@NonNull JInstanceFieldRef ref) {
-    val fieldBasedScope = sparkOptions.isIgnoreBaseObjects();
-    val baseMethodSig = fieldBasedScope ? globalScope : containingMethodSig;
-    val baseName = fieldBasedScope ? ref.getBase().getType().toString() : ref.getBase().getName();
+    FieldSignature field = resolve(ref.getFieldSignature());
+    if (sparkOptions.isIgnoreBaseObjects()) {
+      // field-based: the field is one global variable, whatever object it belongs to
+      this.node = globalField(field, globalScope);
+      return;
+    }
     val base =
         VariableNode.builder()
-            .name(baseName)
+            .name(ref.getBase().getName())
             .type(ref.getBase().getType())
-            .containingMethodSig(baseMethodSig)
+            .containingMethodSig(containingMethodSig)
             .build();
     this.node =
         InstanceFieldRefNode.builder()
             .base(base)
-            .field(ref.getFieldSignature())
+            .field(field)
             .type(ref.getType())
-            .containingMethodSig(baseMethodSig)
+            .containingMethodSig(containingMethodSig)
             .build();
   }
 
   @Override
   public void caseArrayRef(@NonNull JArrayRef ref) {
     val type = ref.getBase().getType();
-    if (type instanceof ArrayType arrayType) {
-      val baseType = arrayType.getBaseType();
-      if (baseType instanceof ClassType declaringClassType) {
-        val field =
-            identifierFactory.getFieldSignature(
-                String.valueOf(ref.getIndex()), declaringClassType, ref.getType());
-        val fieldBasedScope = sparkOptions.isIgnoreBaseObjects();
-        val baseMethodSig = fieldBasedScope ? globalScope : containingMethodSig;
-        val baseName =
-            fieldBasedScope ? ref.getBase().getType().toString() : ref.getBase().getName();
-        val base =
-            VariableNode.builder()
-                .name(baseName)
-                .type(ref.getBase().getType())
-                .containingMethodSig(baseMethodSig)
-                .build();
-        this.node =
-            InstanceFieldRefNode.builder()
-                .base(base)
-                .field(field)
-                .type(ref.getType())
-                .containingMethodSig(baseMethodSig)
-                .build();
+    if (type instanceof ArrayType) {
+      // Only arrays of references can hold objects. All elements of an array are modeled as one
+      // field, independent of the index and of the static type of the array, so that a[0] and a[i]
+      // as well as an Object[] and a String[] view of the same array refer to the same elements.
+      if (ref.getType() instanceof ReferenceType) {
+        this.node = arrayElements(ref.getBase().getName(), type, ref.getType());
       }
     }
+  }
+
+  /**
+   * Returns the node for the elements of the arrays that the variable with the given name and type
+   * in the containing method points to.
+   *
+   * @param baseName the name of the variable
+   * @param baseType the type of the variable, so that the base is the node of that variable
+   * @param elementType the type of the elements
+   */
+  @NonNull
+  public InstanceFieldRefNode arrayElements(
+      @NonNull String baseName, @NonNull Type baseType, @NonNull Type elementType) {
+    // also in field-based mode the elements belong to the array objects, as in Soot
+    val base =
+        VariableNode.builder()
+            .name(baseName)
+            .type(baseType)
+            .containingMethodSig(containingMethodSig)
+            .build();
+    return InstanceFieldRefNode.builder()
+        .base(base)
+        .field(arrayElementField)
+        .type(elementType)
+        .containingMethodSig(containingMethodSig)
+        .build();
   }
 
   @Override
