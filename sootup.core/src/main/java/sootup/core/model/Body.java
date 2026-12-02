@@ -163,15 +163,7 @@ public class Body implements HasPosition {
       // the starting block ends before the position of parameter i
       throw notAssignedAtItsPosition(i);
     }
-    Stmt stmt = startingStmts.get(index);
-    if (stmt instanceof JIdentityStmt) {
-      JIdentityStmt identityStmt = (JIdentityStmt) stmt;
-      if (identityStmt.getRightOp() instanceof JParameterRef
-          && ((JParameterRef) identityStmt.getRightOp()).getIndex() == i) {
-        return identityStmt.getLeftOp();
-      }
-    }
-    throw notAssignedAtItsPosition(i);
+    return parameterLocal(startingStmts.get(index), i);
   }
 
   /**
@@ -184,11 +176,32 @@ public class Body implements HasPosition {
   @NonNull
   public Collection<Local> getParameterLocals() {
     int parameterCount = methodSignature.getParameterTypes().size();
+    List<Stmt> startingStmts = getStartingStmts();
+    // the \@parameter-assignments follow the \@this-assignment
+    int first = getThisStmt() == null ? 0 : 1;
+    if (first + parameterCount > startingStmts.size()) {
+      // the starting block ends before the position of the first parameter not in it
+      throw notAssignedAtItsPosition(Math.max(0, startingStmts.size() - first));
+    }
+    List<Stmt> parameterStmts = startingStmts.subList(first, first + parameterCount);
     final List<Local> retVal = new ArrayList<>(parameterCount);
     for (int i = 0; i < parameterCount; i++) {
-      retVal.add(getParameterLocal(i));
+      retVal.add(parameterLocal(parameterStmts.get(i), i));
     }
     return Collections.unmodifiableCollection(retVal);
+  }
+
+  /** The LHS of {@code stmt} if it is the \@parameter i-assignment */
+  @NonNull
+  private Local parameterLocal(@NonNull Stmt stmt, int i) {
+    if (stmt instanceof JIdentityStmt) {
+      JIdentityStmt identityStmt = (JIdentityStmt) stmt;
+      if (identityStmt.getRightOp() instanceof JParameterRef
+          && ((JParameterRef) identityStmt.getRightOp()).getIndex() == i) {
+        return identityStmt.getLeftOp();
+      }
+    }
+    throw notAssignedAtItsPosition(i);
   }
 
   /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
