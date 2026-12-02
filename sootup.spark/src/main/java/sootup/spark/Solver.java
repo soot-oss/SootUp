@@ -37,6 +37,7 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
@@ -52,10 +53,12 @@ import sootup.callgraph.reflection.ReflectionModel;
 import sootup.callgraph.scope.CallResolver;
 import sootup.callgraph.scope.DefaultCallResolver;
 import sootup.callgraph.scope.VirtualCallResolver;
+import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.expr.JInterfaceInvokeExpr;
 import sootup.core.jimple.common.expr.JVirtualInvokeExpr;
 import sootup.core.jimple.common.stmt.InvokableStmt;
+import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
 import sootup.core.jimple.common.stmt.Stmt;
 import sootup.core.model.Body;
@@ -98,6 +101,12 @@ class Solver {
    * them, until points-to reaches a fixpoint.
    */
   private Set<CallSite> implicitCallSitesWithoutTargets = new LinkedHashSet<>();
+
+  /** The objects that calls return implicitly, see {@link #addReturnedObjects} */
+  private Set<ReturnedObjectSite> returnedObjectSites = new HashSet<>();
+
+  /** OTF mode: the node factory of the PAGs, for the objects that calls return implicitly */
+  @NonFinal private NodeFactory otfNodeFactory;
 
   /** OTF mode: synthetic statement of an implicit invocation -> the statement causing it. */
   private Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
@@ -225,8 +234,49 @@ class Solver {
         added = true;
       }
     }
+    added |= addReturnedObjects(method, body, stmt, context, otfNodeFactory);
     return added;
   }
+
+  /**
+   * Gives the left-hand side of {@code stmt} the objects that the call returns implicitly, see
+   * {@link sootup.callgraph.implicit.ImplicitCallTarget.Returned}: e.g. the object that library
+   * code, which is not analyzed, creates. Returns whether there were new ones.
+   */
+  private boolean addReturnedObjects(
+      MethodSignature method,
+      Body body,
+      InvokableStmt stmt,
+      ImplicitCallContext context,
+      NodeFactory nodeFactory) {
+    if (!(stmt instanceof JAssignStmt assign) || !(assign.getLeftOp() instanceof Local lhs)) {
+      return false;
+    }
+    boolean added = false;
+    for (ClassType type : implicitCallModel.returnedObjects(context, body, stmt)) {
+      ReturnedObjectSite site = new ReturnedObjectSite(stmt, type);
+      Optional<Node> lhsNode = nodeFactory.createNode(lhs, method);
+      if (lhsNode.isEmpty() || !returnedObjectSites.add(site)) {
+        continue;
+      }
+      AllocationNode object =
+          AllocationNode.builder()
+              .type(type)
+              .containingMethodSig(method)
+              .allocationSite(site)
+              .build();
+      if (incrementalAnalysis != null) {
+        incrementalAnalysis.addEdge(object, lhsNode.get());
+      } else {
+        pag.addEdge(object, lhsNode.get());
+      }
+      added = true;
+    }
+    return added;
+  }
+
+  /** The allocation site of an object that a call returns implicitly */
+  private record ReturnedObjectSite(InvokableStmt stmt, ClassType type) {}
 
   /**
    * OTF mode, at a fixpoint: asks the model again, with {@link CallTargets.Unknown unknown}
@@ -286,7 +336,24 @@ class Solver {
             .dynamicInvokeResolver(dynamicInvokeResolver)
             .functionalObjects(functionalObjects)
             .build();
-    body(method).getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
+    Body body = body(method);
+    body.getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
+    // the call graph is done: a call without targets has receivers that no analyzed code creates
+    ImplicitCallContext finished =
+        ImplicitCallContext.of(
+            methodLookup,
+            SootMethod::isConcrete,
+            (caller, stmt) -> {
+              Set<MethodSignature> targets = callTargetsAt(caller, stmt);
+              return targets.isEmpty() ? CallTargets.unknown() : CallTargets.known(targets);
+            });
+    NodeFactory nodeFactory = new NodeFactory(sparkOptions, view);
+    for (Stmt stmt : body.getStmts()) {
+      if (stmt.isInvokableStmt()) {
+        addReturnedObjects(
+            method.getSignature(), body, stmt.asInvokableStmt(), finished, nodeFactory);
+      }
+    }
   }
 
   /**
@@ -298,6 +365,7 @@ class Solver {
   private void solveOnTheFly() {
     MutableCallGraph cg = (MutableCallGraph) callGraph;
     NodeFactory nodeFactory = new NodeFactory(sparkOptions, view);
+    otfNodeFactory = nodeFactory;
     Deque<MethodSignature> worklist = new ArrayDeque<>(entryPoints);
     Set<MethodSignature> processed = new HashSet<>();
     Map<MethodSignature, MethodPAGStmtVisitor> visitors = new HashMap<>();

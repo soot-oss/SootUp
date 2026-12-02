@@ -54,11 +54,16 @@ public class ImplicitUnknownReceiverTest {
   }
 
   private CallGraph callGraph() {
+    return callGraph(true, model());
+  }
+
+  private CallGraph callGraph(boolean onFly, ImplicitCallModel model) {
+    Engine.resetAllocCount();
     return Spark.builder()
         .view(SparkTestUtil.view)
         .entryPoints(List.of(mainSig))
-        .sparkOptions(SparkOptions.builder().onFlyCallGraph(true).build())
-        .implicitCallModel(model())
+        .sparkOptions(SparkOptions.builder().onFlyCallGraph(onFly).build())
+        .implicitCallModel(model)
         .build()
         .getCallGraph();
   }
@@ -82,5 +87,25 @@ public class ImplicitUnknownReceiverTest {
     Set<MethodSignature> targets = targets(callGraph(), submitTo);
     assertTrue(targets.contains(sig("<" + FLOW + "$DroppingPool: void submit(" + FLOW + "$Job)>")));
     assertFalse(targets.contains(sig("<" + FLOW + "$Dropped: void work()>")));
+  }
+
+  @Test
+  public void returnedObjectGivesTheReceiverOfLaterCalls() {
+    // a rule says that nativePool() returns a Pool, which the analysis does not see created
+    ImplicitCallModel model =
+        ImplicitCallModel.of(
+            List.of(
+                new ImplicitCall(
+                    sig("<" + FLOW + ": " + FLOW + "$Pool nativePool()>"),
+                    true,
+                    List.of(new ImplicitCallTarget.Returned(null)))));
+    MethodSignature submit = sig("<" + FLOW + "$Pool: void submit(" + FLOW + "$Job)>");
+    for (boolean onFly : new boolean[] {true, false}) {
+      CallGraph without = callGraph(onFly, model());
+      CallGraph with = callGraph(onFly, model);
+      // without the object, no receiver of nativePool().submit(...) is known
+      assertFalse(targets(without, mainSig).contains(submit), "onFly=" + onFly);
+      assertTrue(targets(with, mainSig).contains(submit), "onFly=" + onFly);
+    }
   }
 }
