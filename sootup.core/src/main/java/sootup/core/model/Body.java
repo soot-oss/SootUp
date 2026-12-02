@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.tuple.Pair;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import sootup.core.graph.BasicBlock;
 import sootup.core.graph.ControlFlowGraph;
 import sootup.core.graph.MutableBlockControlFlowGraph;
 import sootup.core.graph.MutableControlFlowGraph;
@@ -143,8 +144,9 @@ public class Body implements HasPosition {
 
   /**
    * Return LHS of the identity stmt assigning from \@parameter i. The \@parameter-assignments
-   * follow the \@this-assignment, in the order of the parameters (see {@link
-   * sootup.core.validation.IdentityStmtsValidator}).
+   * follow the \@this-assignment, in the order of the parameters, in the starting block of the body
+   * (see {@link sootup.core.validation.IdentityStmtsValidator}), so parameter i is assigned at
+   * index {@code (hasThis ? 1 : 0) + i} of the starting block.
    *
    * @throws IllegalArgumentException if the method has no parameter i
    * @throws IllegalStateException if parameter i is not assigned at its position
@@ -154,11 +156,7 @@ public class Body implements HasPosition {
     if (i < 0 || i >= methodSignature.getParameterTypes().size()) {
       throw new IllegalArgumentException("There exists no Parameter Local with index " + i + "!");
     }
-    Stmt stmt = getFirstParameterAssignment();
-    for (int k = 0; k < i; k++) {
-      stmt = getNextParameterAssignment(stmt);
-    }
-    return getParameterLocal(stmt, i);
+    return getParameterLocal(getPreamble(), getFirstParameterIndex(), i);
   }
 
   /**
@@ -173,30 +171,34 @@ public class Body implements HasPosition {
     int parameterCount = methodSignature.getParameterTypes().size();
     final List<Local> retVal = new ArrayList<>(parameterCount);
     if (parameterCount > 0) {
-      Stmt stmt = getFirstParameterAssignment();
-      retVal.add(getParameterLocal(stmt, 0));
-      for (int i = 1; i < parameterCount; i++) {
-        stmt = getNextParameterAssignment(stmt);
-        retVal.add(getParameterLocal(stmt, i));
+      List<Stmt> preamble = getPreamble();
+      int firstParameterIndex = getFirstParameterIndex();
+      for (int i = 0; i < parameterCount; i++) {
+        retVal.add(getParameterLocal(preamble, firstParameterIndex, i));
       }
     }
     return Collections.unmodifiableCollection(retVal);
   }
 
-  /** The \@parameter0-assignment comes first, or right after the \@this-assignment. */
-  @Nullable
-  private Stmt getFirstParameterAssignment() {
-    Stmt first = graph.getStartingStmt();
-    return getThisStmt() == null ? first : getNextParameterAssignment(first);
+  /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
+  @NonNull
+  private List<Stmt> getPreamble() {
+    BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
+    return startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
   }
 
-  @Nullable
-  private Stmt getNextParameterAssignment(@Nullable Stmt stmt) {
-    if (stmt == null) {
-      return null;
-    }
-    List<Stmt> successors = graph.successors(stmt);
-    return successors.size() == 1 ? successors.get(0) : null;
+  /** The index of the \@parameter0-assignment in the starting block: after the \@this-assignment */
+  private int getFirstParameterIndex() {
+    return getThisStmt() == null ? 0 : 1;
+  }
+
+  /** The LHS of the \@parameter i-assignment, which is at index firstParameterIndex + i */
+  @NonNull
+  private Local getParameterLocal(List<Stmt> preamble, int firstParameterIndex, int i) {
+    int index = firstParameterIndex + i;
+    // a starting block that ends before the index has no stmt where parameter i must be assigned
+    boolean startingBlockReachesIndex = index < preamble.size();
+    return getParameterLocal(startingBlockReachesIndex ? preamble.get(index) : null, i);
   }
 
   @NonNull

@@ -4,16 +4,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import org.junit.jupiter.api.Test;
 import sootup.core.graph.MutableBlockControlFlowGraph;
 import sootup.core.jimple.Jimple;
 import sootup.core.jimple.basic.StmtPositionInfo;
 import sootup.core.jimple.common.Local;
+import sootup.core.jimple.common.constant.IntConstant;
 import sootup.core.jimple.common.ref.JParameterRef;
 import sootup.core.jimple.common.ref.JThisRef;
 import sootup.core.jimple.common.stmt.FallsThroughStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
+import sootup.core.jimple.common.stmt.JIfStmt;
 import sootup.core.jimple.common.stmt.JNopStmt;
 import sootup.core.jimple.common.stmt.JReturnVoidStmt;
 import sootup.core.signatures.MethodSignature;
@@ -163,5 +166,44 @@ public class BodyIdentityLocalsTest {
     assertSame(p1, body.getParameterLocal(1));
     assertEquals(Arrays.asList(p0, p1), new java.util.ArrayList<>(body.getParameterLocals()));
     verify(graph, never()).iterator();
+  }
+
+  @Test
+  public void staticBodyWithoutParametersHasNoParameterLocals() {
+    MutableBlockControlFlowGraph graph = new MutableBlockControlFlowGraph();
+    JReturnVoidStmt ret = new JReturnVoidStmt(POS);
+    graph.setStartingStmt(ret);
+    graph.addNode(ret);
+    Body body =
+        Body.builder(graph)
+            .setMethodSignature(
+                SignatureInterner.getMethodSignature(
+                    classType,
+                    SignatureInterner.getMethodSubSignature(
+                        "m", VoidType.getInstance(), Collections.emptyList())))
+            .build();
+
+    assertNull(body.getThisLocal());
+    assertTrue(body.getParameterLocals().isEmpty());
+    assertThrows(IllegalArgumentException.class, () -> body.getParameterLocal(0));
+  }
+
+  @Test
+  public void parameterLocalOutsideTheStartingBlockIsRejected() {
+    // an invalid body: a branch to the @parameter1-assignment ends the starting block before it
+    // (see IdentityStmtsValidator)
+    MutableBlockControlFlowGraph graph = new MutableBlockControlFlowGraph();
+    JIfStmt branch = Jimple.newIfStmt(Jimple.newEqExpr(p0, IntConstant.getInstance(0)), POS);
+    JReturnVoidStmt ret = new JReturnVoidStmt(POS);
+    graph.setStartingStmt(thisStmt);
+    graph.putEdge(thisStmt, p0Stmt);
+    graph.putEdge(p0Stmt, p1Stmt);
+    graph.putEdge(p1Stmt, branch);
+    graph.putEdge(branch, JIfStmt.FALSE_BRANCH_IDX, ret);
+    graph.putEdge(branch, JIfStmt.TRUE_BRANCH_IDX, p1Stmt);
+    Body body = build(graph);
+
+    assertSame(p0, body.getParameterLocal(0));
+    assertThrows(IllegalStateException.class, () -> body.getParameterLocal(1));
   }
 }
