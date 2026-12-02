@@ -368,7 +368,7 @@ class Solver {
     FunctionalObject fo = answeringFunctionalObject(o, expr);
     return fo != null
         ? Optional.of(fo.dispatchedImplementation(view))
-        : dispatch(o.getType(), expr.getMethodSignature());
+        : dispatch(o.getType(), expr.getBase().getType(), expr.getMethodSignature());
   }
 
   /**
@@ -441,15 +441,19 @@ class Solver {
 
   private record CallSite(MethodSignature source, InvokableStmt stmt) {}
 
-  /** Resolves a virtual / interface call given the runtime type of the receiver. */
-  private Optional<MethodSignature> dispatch(Type allocType, MethodSignature calledSig) {
+  /**
+   * Resolves a virtual / interface call given the runtime type of the receiver and the static type
+   * of the receiver local, which the receiver must fit.
+   */
+  private Optional<MethodSignature> dispatch(
+      Type allocType, Type declaredType, MethodSignature calledSig) {
     if (allocType instanceof ArrayType) {
       // an array runs the methods of java.lang.Object
       allocType = view.getIdentifierFactory().getClassType("java.lang.Object");
     }
     if (!(allocType instanceof ClassType ct)) return Optional.empty();
     // resolves calledSig, then selects the method the receiver class runs; cached
-    return methodLookup.dispatch(ct, calledSig).map(SootMethod::getSignature);
+    return methodLookup.dispatch(ct, declaredType, calledSig).map(SootMethod::getSignature);
   }
 
   private record ResolvedVirtualCall(
