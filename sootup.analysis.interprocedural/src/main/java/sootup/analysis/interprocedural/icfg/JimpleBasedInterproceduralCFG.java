@@ -30,6 +30,8 @@ import heros.SynchronizedBy;
 import heros.ThreadSafe;
 import heros.solver.IDESolver;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
@@ -39,6 +41,7 @@ import sootup.callgraph.CallGraph.Call;
 import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
 import sootup.core.graph.ControlFlowGraph;
 import sootup.core.jimple.common.stmt.Stmt;
+import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.views.View;
@@ -57,36 +60,58 @@ public class JimpleBasedInterproceduralCFG extends AbstractJimpleBasedICFG {
   protected static final Logger logger =
       LoggerFactory.getLogger(JimpleBasedInterproceduralCFG.class);
 
+  /**
+   * Kept for API compatibility with Soot. SootUp call graphs do not distinguish reflective call
+   * edges, so this flag currently has no effect: all edges of the call graph are used.
+   */
   protected boolean includeReflectiveCalls;
+
+  /**
+   * Whether call targets without a body (e.g. native methods) are callees of their call sites, like
+   * Soot's includePhantomCallees. No flow enters such a callee, but a client learns the target of
+   * the call, e.g. to apply its own model of the method.
+   */
+  protected volatile boolean includeBodylessCallees = false;
 
   @DontSynchronize("readonly")
   protected final CallGraph cg;
+
+  /** Decides whether the statements of a method are registered when the ICFG is created. */
+  private final Predicate<SootMethod> registerEagerly;
+
+  /** The methods of the call graph whose statements are not registered yet. */
+  private final Set<MethodSignature> lazyMethods = ConcurrentHashMap.newKeySet();
 
   protected CacheLoader<Stmt, Collection<SootMethod>> loaderUnitToCallees =
       new CacheLoader<>() {
         @NonNull
         @Override
         public Collection<SootMethod> load(Stmt stmt) {
+          if (!isCallStmt(stmt)) {
+            return Collections.emptyList();
+          }
+          Body body = findBodyOf(stmt);
+          if (body == null) {
+            return Collections.emptyList();
+          }
+          MethodSignature callerSignature = body.getMethodSignature();
+          if (!cg.containsMethod(callerSignature)) {
+            logger.debug("Method {} is not reachable in the Call Graph", callerSignature);
+            return Collections.emptyList();
+          }
+          // the call graph determines the possible targets of the call site, e.g. all overriding
+          // implementations of a virtual call
           ArrayList<SootMethod> res = new ArrayList<>();
-          if (!stmt.isInvokableStmt() && stmt.asInvokableStmt().getInvokeExpr().isEmpty()) {
-            return res;
-          }
-          MethodSignature methodSignature =
-              stmt.asInvokableStmt().getInvokeExpr().get().getMethodSignature();
-
-          if (!cg.containsMethod(methodSignature)) {
-            logger.warn(
-                "Method {} is not reachable in the Call Graph!", methodSignature, new Exception());
-            return res;
-          }
-          Optional<? extends SootMethod> smOpt = view.getMethod(methodSignature);
-          if (smOpt.isPresent()) {
-            SootMethod sm = smOpt.get();
-            if (sm.hasBody()) {
-              res.add(sm);
+          for (CallGraph.Call call : cg.callsFrom(callerSignature)) {
+            if (call.invokableStmt() != stmt) {
+              continue;
+            }
+            Optional<? extends SootMethod> smOpt = view.getMethod(call.targetMethodSignature());
+            if (smOpt.isPresent() && (includeBodylessCallees || smOpt.get().hasBody())) {
+              res.add(smOpt.get());
             } else {
-              logger.error(
-                  "Method {} is referenced but has no body!", sm.getSignature(), new Exception());
+              logger.debug(
+                  "Call target {} has no body and is not included", call.targetMethodSignature());
             }
           }
           res.trimToSize();
@@ -104,6 +129,11 @@ public class JimpleBasedInterproceduralCFG extends AbstractJimpleBasedICFG {
         @Override
         public Collection<Stmt> load(SootMethod method) {
           Set<CallGraph.Call> calls = cg.callsTo(method.getSignature());
+          // the call statements are handed out, so their methods must be known as their owners
+          for (CallGraph.Call call : calls) {
+            view.getMethod(call.sourceMethodSignature())
+                .ifPresent(JimpleBasedInterproceduralCFG.this::registerOwnersOf);
+          }
           return calls.stream().map(Call::invokableStmt).collect(Collectors.toSet());
         }
       };
@@ -126,11 +156,43 @@ public class JimpleBasedInterproceduralCFG extends AbstractJimpleBasedICFG {
 
   public JimpleBasedInterproceduralCFG(
       CallGraph cg, View view, boolean enableExceptions, boolean includeReflectiveCalls) {
+    this(cg, view, enableExceptions, includeReflectiveCalls, method -> true);
+  }
+
+  /**
+   * Creates an ICFG that registers the statements of only some methods of the call graph upfront.
+   * The statements of the other methods are registered when a client first asks for the start
+   * points, end points, calls or control flow graph of the method, or for a statement that is not
+   * known yet. Methods whose bodies no client uses are then not loaded, e.g., library methods whose
+   * calls the call graph did not resolve.
+   *
+   * @param registerEagerly decides for each method of the call graph whether its statements are
+   *     registered when the ICFG is created
+   */
+  public JimpleBasedInterproceduralCFG(
+      CallGraph cg,
+      View view,
+      boolean enableExceptions,
+      boolean includeReflectiveCalls,
+      Predicate<SootMethod> registerEagerly) {
     super(enableExceptions);
     this.includeReflectiveCalls = includeReflectiveCalls;
     this.view = view;
     this.cg = cg;
+    this.registerEagerly = registerEagerly;
     initializeStmtToOwner();
+  }
+
+  /**
+   * Sets whether call targets without a body (e.g. native methods) are reported as callees of their
+   * call sites. By default, only targets with a body are callees. Changing it drops the callees
+   * computed so far.
+   *
+   * @param includeBodylessCallees whether callees without a body are included
+   */
+  public void setIncludeBodylessCallees(boolean includeBodylessCallees) {
+    this.includeBodylessCallees = includeBodylessCallees;
+    stmtToCallees.invalidateAll();
   }
 
   public CallGraph getCg() {
@@ -185,8 +247,56 @@ public class JimpleBasedInterproceduralCFG extends AbstractJimpleBasedICFG {
   protected void initializeStmtToOwner() {
     for (MethodSignature methodSignature : cg.getMethodSignatures()) {
       final Optional<? extends SootMethod> methodOpt = view.getMethod(methodSignature);
-      methodOpt.ifPresent(this::initializeStmtToOwner);
+      methodOpt.ifPresent(
+          method -> {
+            if (registerEagerly.test(method)) {
+              initializeStmtToOwner(method);
+            } else {
+              lazyMethods.add(methodSignature);
+            }
+          });
     }
+  }
+
+  @Override
+  protected void registerOwnersOf(SootMethod m) {
+    if (!lazyMethods.contains(m.getSignature())) {
+      return;
+    }
+    // a method leaves the set only after its statements are registered
+    synchronized (lazyMethods) {
+      if (lazyMethods.contains(m.getSignature())) {
+        initializeStmtToOwner(m);
+        lazyMethods.remove(m.getSignature());
+      }
+    }
+  }
+
+  @Override
+  protected void registerRemainingOwners() {
+    if (lazyMethods.isEmpty()) {
+      return;
+    }
+    synchronized (lazyMethods) {
+      for (MethodSignature methodSignature : new ArrayList<>(lazyMethods)) {
+        view.getMethod(methodSignature).ifPresent(this::initializeStmtToOwner);
+        lazyMethods.remove(methodSignature);
+      }
+    }
+  }
+
+  @Override
+  protected Collection<MethodSignature> getCallTargets(MethodSignature caller, Stmt call) {
+    if (!cg.containsMethod(caller)) {
+      return Collections.emptyList();
+    }
+    List<MethodSignature> targets = new ArrayList<>();
+    for (CallGraph.Call c : cg.callsFrom(caller)) {
+      if (c.invokableStmt() == call) {
+        targets.add(c.targetMethodSignature());
+      }
+    }
+    return targets;
   }
 
   @Override

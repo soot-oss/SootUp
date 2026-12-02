@@ -1,6 +1,7 @@
 package sootup.java.bytecode.frontend.interceptors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -17,7 +18,6 @@ import sootup.core.model.Body;
 import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
-import sootup.core.types.VoidType;
 import sootup.core.util.ImmutableUtils;
 import sootup.interceptors.StaticSingleAssignmentFormer;
 import sootup.java.bytecode.frontend.inputlocation.ClassFileBasedAnalysisInputLocation;
@@ -42,7 +42,8 @@ public class StaticSingleAssignmentFormerTest {
   JavaClassType refType = factory.getClassType("ref");
   MethodSignature methodSignature =
       new JavaIdentifierFactory()
-          .getMethodSignature(classType, "test", VoidType.getInstance(), Collections.emptyList());
+          .getMethodSignature(
+              classType, "test", sootup.core.types.PrimitiveType.getInt(), Collections.emptyList());
   IdentityRef identityRef = JavaJimple.newThisRef(classType);
   ClassType exceptionType = factory.getClassType("Exception");
   IdentityRef caughtExceptionRef = JavaJimple.newCaughtExceptionRef(factory);
@@ -356,6 +357,20 @@ public class StaticSingleAssignmentFormerTest {
             + "}\n";
 
     assertEquals(expectedBodyString, builder.build().toString());
+  }
+
+  /** A local which is declared but never assigned needs no phi statement. */
+  @Test
+  public void testSSAWithLocalWithoutDefinition() {
+    Body.BodyBuilder builder = createBody();
+    Local undefined = JavaJimple.newLocal("l4", intType);
+    builder.setLocals(ImmutableUtils.immutableSet(l0, l1, l2, l3, undefined));
+
+    new StaticSingleAssignmentFormer()
+        .interceptBody(builder, new JavaView(Collections.emptyList()));
+
+    assertTrue(builder.getLocals().contains(undefined));
+    assertTrue(builder.build().toString().contains("l2#4 = phi(l2#2, l2#10);"));
   }
 
   /**

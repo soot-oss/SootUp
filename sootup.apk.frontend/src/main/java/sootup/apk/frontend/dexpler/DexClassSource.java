@@ -27,13 +27,23 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
-import org.jf.dexlib2.dexbacked.raw.EncodedValue;
+import org.jf.dexlib2.AccessFlags;
 import org.jf.dexlib2.iface.*;
 import org.jf.dexlib2.iface.Field;
 import org.jf.dexlib2.iface.Method;
+import org.jf.dexlib2.iface.value.BooleanEncodedValue;
+import org.jf.dexlib2.iface.value.ByteEncodedValue;
+import org.jf.dexlib2.iface.value.CharEncodedValue;
+import org.jf.dexlib2.iface.value.DoubleEncodedValue;
+import org.jf.dexlib2.iface.value.FloatEncodedValue;
+import org.jf.dexlib2.iface.value.IntEncodedValue;
+import org.jf.dexlib2.iface.value.LongEncodedValue;
 import org.jf.dexlib2.iface.value.MethodEncodedValue;
+import org.jf.dexlib2.iface.value.ShortEncodedValue;
+import org.jf.dexlib2.iface.value.StringEncodedValue;
 import org.jf.dexlib2.iface.value.TypeEncodedValue;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.apk.frontend.Util.DexUtil;
@@ -42,7 +52,11 @@ import sootup.core.frontend.ResolveException;
 import sootup.core.inputlocation.AnalysisInputLocation;
 import sootup.core.interceptor.BodyInterceptor;
 import sootup.core.jimple.basic.NoPositionInformation;
-import sootup.core.jimple.common.constant.ClassConstant;
+import sootup.core.jimple.common.constant.Constant;
+import sootup.core.jimple.common.constant.DoubleConstant;
+import sootup.core.jimple.common.constant.FloatConstant;
+import sootup.core.jimple.common.constant.IntConstant;
+import sootup.core.jimple.common.constant.LongConstant;
 import sootup.core.model.*;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.types.ClassType;
@@ -236,56 +250,25 @@ public class DexClassSource extends JavaSootClassSource {
   @Override
   protected Iterable<AnnotationUsage> resolveAnnotations() {
     if (classInformation != null) {
-      return convertAnnotation(classInformation.classDefinition.getAnnotations());
+      return DexUtil.createAnnotationUsage(
+          classInformation.classDefinition.getAnnotations(), view.getIdentifierFactory());
     }
     return Collections.emptyList();
   }
 
   private DexMethod createDexMethodFactory(
       MultiDexContainer.DexEntry<? extends DexFile> dexEntry, final ClassType declaringClass) {
-    return new DexMethod(dexEntry, declaringClass);
+    ClassDef classDefinition = classInformation.classDefinition;
+    return new DexMethod(
+        dexEntry,
+        declaringClass,
+        (classDefinition.getAccessFlags() & AccessFlags.ANNOTATION.getValue()) != 0
+            ? DexUtil.getAnnotationDefaults(classDefinition.getAnnotations())
+            : Collections.emptyMap());
   }
 
   private JavaSootMethod loadMethod(Method method, DexMethod dexMethod) {
     return dexMethod.makeSootMethod(method, bodyInterceptors, view);
-  }
-
-  protected List<AnnotationUsage> convertAnnotation(Set<? extends Annotation> annotations) {
-    if (annotations.isEmpty()) {
-      return Collections.emptyList();
-    }
-    ArrayList<AnnotationUsage> annotationUsage = new ArrayList<>();
-    /* annotation.getVisibility() returns an integer refer org.jf.dexlib2.AnnotationVisibility.java
-     * 0 -> BUILD
-     * 1 -> RUNTIME
-     * 2 -> SYSTEM
-     * */
-    Map<String, Object> paramMap = new HashMap<>();
-    for (Annotation annotation : annotations) {
-      for (AnnotationElement element : annotation.getElements()) {
-        String name = element.getName();
-        paramMap.put(
-            name,
-            convertAnnotationValue(
-                element.getValue().getValueType(), getView().getIdentifierFactory()));
-      }
-      ClassType at =
-          getView()
-              .getIdentifierFactory()
-              .getClassType(DexUtil.toQualifiedName(annotation.getType()));
-      annotationUsage.add(new AnnotationUsage(at, paramMap));
-    }
-    return annotationUsage;
-  }
-
-  private static Object convertAnnotationValue(
-      Object annotationValue, IdentifierFactory identifierFactory) {
-    if (annotationValue instanceof EncodedValue) {
-      ClassConstant classConstant =
-          JavaJimple.newClassConstant(annotationValue.toString(), identifierFactory);
-      return ConstantUtil.fromObject(classConstant, identifierFactory);
-    }
-    return ConstantUtil.fromObject(annotationValue, identifierFactory);
   }
 
   private static Set<JavaSootField> resolveFields(
@@ -305,9 +288,42 @@ public class DexClassSource extends JavaSootClassSource {
               return new JavaSootField(
                   fieldSignature,
                   modifiers,
-                  Collections.emptySet(), // TODO Fix this annotations [PM]
-                  NoPositionInformation.getInstance());
+                  DexUtil.createAnnotationUsage(field.getAnnotations(), signatureFactory),
+                  NoPositionInformation.getInstance(),
+                  constantValueOf(field, signatureFactory));
             })
         .collect(Collectors.toSet());
+  }
+
+  /**
+   * Converts the initial value of a field, which a dex file stores for static fields (also for
+   * non-final ones, e.g., the resource ids of newer Android apps). Like in method bodies, the
+   * values of {@code boolean}, {@code byte}, {@code char} and {@code short} fields are {@code int}
+   * constants.
+   */
+  @Nullable
+  private static Constant constantValueOf(Field field, IdentifierFactory identifierFactory) {
+    org.jf.dexlib2.iface.value.EncodedValue value = field.getInitialValue();
+    if (value instanceof BooleanEncodedValue) {
+      return IntConstant.getInstance(((BooleanEncodedValue) value).getValue() ? 1 : 0);
+    } else if (value instanceof ByteEncodedValue) {
+      return IntConstant.getInstance(((ByteEncodedValue) value).getValue());
+    } else if (value instanceof CharEncodedValue) {
+      return IntConstant.getInstance(((CharEncodedValue) value).getValue());
+    } else if (value instanceof ShortEncodedValue) {
+      return IntConstant.getInstance(((ShortEncodedValue) value).getValue());
+    } else if (value instanceof IntEncodedValue) {
+      return IntConstant.getInstance(((IntEncodedValue) value).getValue());
+    } else if (value instanceof LongEncodedValue) {
+      return LongConstant.getInstance(((LongEncodedValue) value).getValue());
+    } else if (value instanceof FloatEncodedValue) {
+      return FloatConstant.getInstance(((FloatEncodedValue) value).getValue());
+    } else if (value instanceof DoubleEncodedValue) {
+      return DoubleConstant.getInstance(((DoubleEncodedValue) value).getValue());
+    } else if (value instanceof StringEncodedValue) {
+      return JavaJimple.newStringConstant(
+          ((StringEncodedValue) value).getValue(), identifierFactory);
+    }
+    return null;
   }
 }

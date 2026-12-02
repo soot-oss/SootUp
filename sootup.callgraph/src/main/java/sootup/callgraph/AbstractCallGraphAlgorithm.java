@@ -22,22 +22,24 @@ package sootup.callgraph;
  * #L%
  */
 
-import static sootup.core.jimple.basic.StmtPositionInfo.getNoStmtPositionInfo;
-
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Table;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.callgraph.CallGraph.Call;
+import sootup.callgraph.implicit.ImplicitCallContext;
+import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
 import sootup.callgraph.invokedynamic.DynamicInvokeTarget;
 import sootup.callgraph.invokedynamic.FunctionalObject;
 import sootup.callgraph.reflection.ReflectionModel;
+import sootup.callgraph.scope.CallFilter;
 import sootup.callgraph.scope.CallResolver;
 import sootup.callgraph.scope.DefaultCallResolver;
 import sootup.callgraph.scope.ExplorationVerdict;
@@ -46,11 +48,11 @@ import sootup.core.IdentifierFactory;
 import sootup.core.graph.BasicBlock;
 import sootup.core.graph.ControlFlowGraph;
 import sootup.core.jimple.common.Value;
+import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JInterfaceInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
-import sootup.core.jimple.common.expr.JVirtualInvokeExpr;
 import sootup.core.jimple.common.ref.JStaticFieldRef;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.jimple.common.stmt.JAssignStmt;
@@ -64,7 +66,6 @@ import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.MethodSubSignature;
 import sootup.core.typehierarchy.TypeHierarchy;
 import sootup.core.types.ClassType;
-import sootup.core.types.VoidType;
 import sootup.core.views.View;
 
 /**
@@ -81,6 +82,9 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
 
   /** The type hierarchy derived from the view. */
   @NonNull protected final TypeHierarchy typeHierarchy;
+
+  /** Cached JVM method lookup, see {@link MethodLookup}. */
+  @NonNull protected final MethodLookup methodLookup;
 
   /** The class type for java.lang.Thread, used for thread start call edge handling. */
   @NonNull protected final ClassType threadType;
@@ -113,6 +117,16 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
   @NonNull private Map<MethodSubSignature, List<InterfaceCall>> interfaceCalls = new HashMap<>();
 
   private record InterfaceCall(SootMethod source, InvokableStmt stmt, MethodSignature called) {}
+
+  /** Models the calls that methods perform implicitly. */
+  @NonNull private final ImplicitCallModel implicitCallModel;
+
+  /**
+   * The call statements that cause implicit invocations. Implicit invocations are resolved as
+   * synthetic statements, but their edges are attributed to the statement that causes them.
+   */
+  @NonNull
+  private final Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
 
   /** Creates a new call graph algorithm using the given view. */
   protected AbstractCallGraphAlgorithm(@NonNull View view) {
@@ -244,8 +258,34 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
       boolean seedEntryPointClinits,
       @NonNull ReflectionModel reflectionModel,
       @NonNull DynamicInvokeResolver dynamicInvokeResolver) {
+    this(
+        view,
+        callResolver,
+        virtualCallResolver,
+        seedEntryPointClinits,
+        reflectionModel,
+        dynamicInvokeResolver,
+        ImplicitCallModel.threadStart());
+  }
+
+  /**
+   * Widest constructor: like {@link #AbstractCallGraphAlgorithm(View, CallResolver,
+   * VirtualCallResolver, boolean, ReflectionModel, DynamicInvokeResolver)}, plus an {@link
+   * ImplicitCallModel} for calls that methods perform implicitly, e.g. {@code Thread.start()}
+   * calling {@code run()}. The other constructors use {@link ImplicitCallModel#threadStart()}.
+   */
+  protected AbstractCallGraphAlgorithm(
+      @NonNull View view,
+      @NonNull CallResolver callResolver,
+      @NonNull VirtualCallResolver virtualCallResolver,
+      boolean seedEntryPointClinits,
+      @NonNull ReflectionModel reflectionModel,
+      @NonNull DynamicInvokeResolver dynamicInvokeResolver,
+      @NonNull ImplicitCallModel implicitCallModel) {
+    this.implicitCallModel = implicitCallModel;
     this.view = view;
     this.typeHierarchy = view.getTypeHierarchy();
+    this.methodLookup = new MethodLookup(view);
     this.threadType = view.getIdentifierFactory().getClassType("java.lang.Thread");
     this.callResolver = callResolver;
     this.virtualCallResolver = virtualCallResolver;
@@ -308,15 +348,6 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
       this.workList = workList;
       this.processed = processed;
     }
-  }
-
-  /**
-   * Only {@link ExplorationVerdict#EXPLORE_METHOD} causes a statement's call(s) to be resolved;
-   * {@link ExplorationVerdict#STOP_AFTER_CALL} and {@link ExplorationVerdict#STOP} are equivalent
-   * at the pre-dispatch checkpoint, since no specific callee is known yet.
-   */
-  private static boolean explores(ExplorationVerdict verdict) {
-    return verdict == ExplorationVerdict.EXPLORE_METHOD;
   }
 
   /**
@@ -397,11 +428,16 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                 if (!currentMethod.hasBody()) {
                   return;
                 }
+                CallFilter calls = callResolver.tryAdvanceMethod(currentMethod);
+                // a method whose calls are all excluded is not loaded only to exclude each of them
+                if (calls.resolvesNone()) {
+                  return;
+                }
                 // get all call targets of invocations in the method body
-                resolveAllCallsFromSourceMethod(currentMethod, cg, frontier);
+                resolveAllCallsFromSourceMethod(currentMethod, calls, cg, frontier);
 
                 // get all call targets of implicit edges in the method body
-                resolveAllImplicitCallsFromSourceMethod(currentMethod, cg, frontier);
+                resolveAllImplicitCallsFromSourceMethod(currentMethod, calls, cg, frontier);
               });
 
       // set method as processed
@@ -468,9 +504,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
       // promotion: an earlier edge left this target unexpanded, but this edge wants it expanded
       frontier.workList.push(target);
     }
-    if (!cg.containsCall(source, target, invokeStmt)) {
-      cg.addCall(source, target, invokeStmt);
-    }
+    cg.addCallIfAbsent(callOf(source, target, invokeStmt));
   }
 
   /**
@@ -516,9 +550,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
       cg.addMethod(target);
       workList.push(target);
     }
-    if (!cg.containsCall(source, target, invokeStmt)) {
-      cg.addCall(source, target, invokeStmt);
-    }
+    cg.addCallIfAbsent(callOf(source, target, invokeStmt));
   }
 
   /**
@@ -529,11 +561,15 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    *
    * @param sourceMethod this signature is used to access the statements contained method body of
    *     the specified method
+   * @param calls the statements whose calls are resolved
    * @param cg the call graph that will receive the found calls
    * @param frontier the work-list state that will be updated with found target methods
    */
   protected void resolveAllCallsFromSourceMethod(
-      @NonNull SootMethod sourceMethod, @NonNull MutableCallGraph cg, @NonNull Frontier frontier) {
+      @NonNull SootMethod sourceMethod,
+      @NonNull CallFilter calls,
+      @NonNull MutableCallGraph cg,
+      @NonNull Frontier frontier) {
     Body body = getBody(sourceMethod);
     for (Stmt stmt : body.getStmts()) {
       FunctionalObject.of(stmt, dynamicInvokeResolver, view)
@@ -544,7 +580,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
         .map(Stmt::asInvokableStmt)
         .forEach(
             stmt -> {
-              if (!explores(callResolver.tryAdvance(sourceMethod, stmt))) {
+              if (!calls.resolves(stmt)) {
                 return;
               }
               resolveCall(sourceMethod, stmt)
@@ -627,7 +663,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
       @NonNull MutableCallGraph cg,
       @NonNull Frontier frontier) {
     ExplorationVerdict verdict =
-        virtualCallResolver.tryAdvanceCall(sourceMethod, targetMethod, stmt);
+        virtualCallResolver.tryAdvanceCall(sourceMethod, targetMethod, callSiteOf(stmt));
     if (verdict == ExplorationVerdict.STOP) {
       return;
     }
@@ -641,70 +677,172 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
   }
 
   /**
-   * It resolves the start-run implicit calls caused by the given source method
+   * Resolves the calls that the given source method performs implicitly according to the {@link
+   * ImplicitCallModel}, e.g. {@code Thread.start()} calling {@code run()}. The edges are attributed
+   * to the call statements that cause them.
    *
    * @param sourceMethod the inspected source method
-   * @param cg implicit start-run calls will be added to the call graph
-   * @param frontier new run methods will be added to the work list
+   * @param calls the statements whose calls are resolved
+   * @param cg implicit calls will be added to the call graph
+   * @param frontier new target methods will be added to the work list
    */
-  protected void implicitStartRunCall(
-      @NonNull SootMethod sourceMethod, @NonNull MutableCallGraph cg, @NonNull Frontier frontier) {
-    for (Stmt stmt : getBody(sourceMethod).getStmts()) {
+  protected void implicitCalls(
+      @NonNull SootMethod sourceMethod,
+      @NonNull CallFilter calls,
+      @NonNull MutableCallGraph cg,
+      @NonNull Frontier frontier) {
+    Body body = getBody(sourceMethod);
+    for (Stmt stmt : body.getStmts()) {
       if (!stmt.isInvokableStmt()) {
         continue;
       }
       InvokableStmt invokableStmt = stmt.asInvokableStmt();
-      if (!explores(callResolver.tryAdvance(sourceMethod, invokableStmt))) {
+      if (!calls.resolves(invokableStmt)) {
         continue;
       }
-      AbstractInvokeExpr sourceMethodInvokeExpr = invokableStmt.getInvokeExpr().orElse(null);
-      if (sourceMethodInvokeExpr == null || !sourceMethodInvokeExpr.isJVirtualInvokeExpr()) {
-        continue;
-      }
-      MethodSignature methodSig = sourceMethodInvokeExpr.getMethodSignature();
-      if (!methodSig.getType().equals(VoidType.getInstance())
-          || !methodSig.getParameterTypes().isEmpty()
-          || !methodSig.getName().equals("start")) {
-        continue;
-      }
-      // check if java.lang.Thread is superClass of methodSig.classType()
-      if (typeHierarchy
-          .superClassesOf(methodSig.getDeclClassType())
-          .noneMatch(classType -> classType.equals(threadType))) {
-        continue;
-      }
-      MethodSignature implicitRunMethodSig =
-          view.getIdentifierFactory()
-              .getMethodSignature(
-                  methodSig.getDeclClassType(),
-                  "run",
-                  methodSig.getType(),
-                  methodSig.getParameterTypes());
-      JVirtualInvokeExpr runInvokeExpr =
-          sourceMethodInvokeExpr.asJVirtualInvokeExpr().withMethodSignature(implicitRunMethodSig);
-      InvokableStmt runInvokableStmt = new JInvokeStmt(runInvokeExpr, getNoStmtPositionInfo());
-      resolveCall(sourceMethod, runInvokableStmt)
+      implicitCallsAt(
+          sourceMethod,
+          body,
+          invokableStmt,
+          cg,
+          (implicitStmt, target) ->
+              addResolvedCall(sourceMethod, target, implicitStmt, cg, frontier));
+    }
+  }
+
+  /**
+   * Applies the {@link ImplicitCallModel} to a call statement whose call got new targets after its
+   * method was processed, e.g. in RTA when a class of its receiver is instantiated: the implicit
+   * calls depend on the targets of the call.
+   *
+   * @param caller the method that contains the statement
+   * @param stmt the call statement
+   * @param cg the call graph, which has the call's targets
+   * @param workList new target methods will be added to the work list
+   */
+  protected void reapplyImplicitCalls(
+      @NonNull MethodSignature caller,
+      @NonNull InvokableStmt stmt,
+      @NonNull MutableCallGraph cg,
+      @NonNull Deque<MethodSignature> workList) {
+    if (implicitCallSites.containsKey(stmt)) {
+      // an implicit invocation itself
+      return;
+    }
+    view.getMethod(caller)
+        .filter(SootMethod::hasBody)
+        .ifPresent(
+            method ->
+                implicitCallsAt(
+                    method,
+                    getBody(method),
+                    stmt,
+                    cg,
+                    (implicitStmt, target) ->
+                        addCallToCG(new Call(caller, target, implicitStmt), cg, workList)));
+  }
+
+  /**
+   * Resolves the implicit invocations of a call statement and passes each target, with the
+   * synthetic statement of its invocation, to {@code add}
+   */
+  private void implicitCallsAt(
+      @NonNull SootMethod sourceMethod,
+      @NonNull Body body,
+      @NonNull InvokableStmt invokableStmt,
+      @NonNull MutableCallGraph cg,
+      @NonNull BiConsumer<InvokableStmt, MethodSignature> add) {
+    ImplicitCallContext context =
+        ImplicitCallContext.of(
+            methodLookup,
+            this::isAnalyzed,
+            (caller, stmt) -> Optional.of(callTargetsAt(cg, caller, stmt)));
+    for (AbstractInstanceInvokeExpr implicitInvoke :
+        implicitCallModel.resolve(context, body, invokableStmt)) {
+      InvokableStmt implicitStmt = new JInvokeStmt(implicitInvoke, invokableStmt.getPositionInfo());
+      implicitCallSites.put(implicitStmt, invokableStmt);
+      resolveCall(sourceMethod, implicitStmt)
           .forEach(
-              runMethodSignature -> {
-                if (view.getMethod(runMethodSignature).isPresent()) {
-                  addResolvedCall(sourceMethod, runMethodSignature, runInvokableStmt, cg, frontier);
+              target -> {
+                if (view.getMethod(target).isPresent()) {
+                  add.accept(implicitStmt, target);
                 }
               });
     }
   }
 
   /**
+   * The targets that the call graph has for the call at {@code stmt}: the calls that the statement
+   * makes itself, not its implicit calls, with the subsignature of its invocation
+   */
+  @NonNull
+  private static Set<MethodSignature> callTargetsAt(
+      @NonNull CallGraph cg, @NonNull MethodSignature caller, @NonNull InvokableStmt stmt) {
+    Optional<AbstractInvokeExpr> invokeExpr = stmt.getInvokeExpr();
+    if (invokeExpr.isEmpty() || !cg.containsMethod(caller)) {
+      return Set.of();
+    }
+    MethodSubSignature subSignature = invokeExpr.get().getMethodSignature().getSubSignature();
+    Set<MethodSignature> targets = new HashSet<>();
+    for (Call call : cg.callsFrom(caller)) {
+      if (call.invokableStmt() == stmt
+          && !call.isImplicit()
+          && call.targetMethodSignature().getSubSignature().equals(subSignature)) {
+        targets.add(call.targetMethodSignature());
+      }
+    }
+    return targets;
+  }
+
+  /**
+   * Whether this algorithm follows calls into the given method: it is concrete and the {@link
+   * CallResolver} does not exclude all of its calls. An {@link ImplicitCallModel} leaves the
+   * implementations of its rules' sources to such methods.
+   */
+  protected boolean isAnalyzed(@NonNull SootMethod method) {
+    return method.isConcrete() && !callResolver.tryAdvanceMethod(method).resolvesNone();
+  }
+
+  /**
+   * Returns the statement to which the edges of the given resolved statement are attributed: the
+   * causing call statement for implicit invocations, otherwise the statement itself.
+   */
+  @NonNull
+  private Call callOf(
+      @NonNull MethodSignature source,
+      @NonNull MethodSignature target,
+      @NonNull InvokableStmt resolvedStmt) {
+    InvokableStmt callSite = implicitCallSites.get(resolvedStmt);
+    return callSite == null
+        ? new Call(source, target, resolvedStmt)
+        : new Call(
+            source,
+            target,
+            callSite,
+            (AbstractInstanceInvokeExpr) resolvedStmt.getInvokeExpr().orElseThrow());
+  }
+
+  @NonNull
+  protected InvokableStmt callSiteOf(@NonNull InvokableStmt stmt) {
+    return implicitCallSites.getOrDefault(stmt, stmt);
+  }
+
+  /**
    * Resolves all implicit calls caused by the given source method.
    *
    * @param sourceMethod the inspected source method
+   * @param calls the statements whose calls are resolved
    * @param cg the mutable call graph where new calls will be added
    * @param frontier the work-list state in which the new target methods will be added
    */
   protected void resolveAllImplicitCallsFromSourceMethod(
-      @NonNull SootMethod sourceMethod, @NonNull MutableCallGraph cg, @NonNull Frontier frontier) {
-    implicitStartRunCall(sourceMethod, cg, frontier);
+      @NonNull SootMethod sourceMethod,
+      @NonNull CallFilter calls,
+      @NonNull MutableCallGraph cg,
+      @NonNull Frontier frontier) {
+    implicitCalls(sourceMethod, calls, cg, frontier);
     ArrayListMultimap<ClassType, Call> potentialStaticInitializerCalls =
-        resolveAllStaticInitializerCalls(sourceMethod);
+        resolveAllStaticInitializerCalls(sourceMethod, calls);
     Stream<Call> staticInitializerCalls =
         postProcessingStaticInitializerCalls(potentialStaticInitializerCalls);
     addStaticInitializerCalls(staticInitializerCalls, cg, frontier);
@@ -721,10 +859,11 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * pruned to avoid creating duplicate edges.
    *
    * @param sourceMethod the inspected source method
+   * @param calls the statements whose calls are resolved
    * @return a multimap containing the resolved potential static initializer calls
    */
   protected ArrayListMultimap<ClassType, Call> resolveAllStaticInitializerCalls(
-      @NonNull SootMethod sourceMethod) {
+      @NonNull SootMethod sourceMethod, @NonNull CallFilter calls) {
     IdentifierFactory id = view.getIdentifierFactory();
     MethodSignature sourceMethodSignature = sourceMethod.getSignature();
     MethodSubSignature sourceMethodSubSignature = sourceMethodSignature.getSubSignature();
@@ -782,7 +921,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                       && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                     potentialClinitCalls.putAll(
                         findStaticInitializerCalls(
-                            sourceMethod, targetClass, invokableStmt, table));
+                            sourceMethod, calls, targetClass, invokableStmt, table));
                   }
                 }
                 // static method
@@ -800,7 +939,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                           && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                         potentialClinitCalls.putAll(
                             findStaticInitializerCalls(
-                                sourceMethod, newTargetClass, invokableStmt, table));
+                                sourceMethod, calls, newTargetClass, invokableStmt, table));
                       }
                     }
                   }
@@ -820,7 +959,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                           && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                         potentialClinitCalls.putAll(
                             findStaticInitializerCalls(
-                                sourceMethod, newTargetClass, invokableStmt, table));
+                                sourceMethod, calls, newTargetClass, invokableStmt, table));
                       }
                     }
                   }
@@ -837,6 +976,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * MultiMap of potential static initializer calls.
    *
    * @param sourceMethod the source method causing the static initializer call
+   * @param calls the statements whose calls are resolved
    * @param targetClass the class that is statically initialized
    * @param invokableStmt the statement causing the call
    * @param clinitCallTable a table tracking initialized classes per block. Rows represent class
@@ -846,12 +986,13 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    */
   protected ArrayListMultimap<ClassType, Call> findStaticInitializerCalls(
       SootMethod sourceMethod,
+      CallFilter calls,
       ClassType targetClass,
       InvokableStmt invokableStmt,
       Table<ClassType, BasicBlock<?>, Boolean> clinitCallTable) {
 
     ArrayListMultimap<ClassType, Call> potentialClinitCalls = ArrayListMultimap.create();
-    if (!explores(callResolver.tryAdvance(sourceMethod, invokableStmt))) {
+    if (!calls.resolves(invokableStmt)) {
       return potentialClinitCalls;
     }
 
@@ -1005,7 +1146,11 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
               if (updated.containsMethod(overriddenMethodSig)) {
                 for (Call calls : updated.callsTo(overriddenMethodSig)) {
                   updated.addCall(
-                      calls.sourceMethodSignature(), overridingMethodSig, calls.invokableStmt());
+                      new Call(
+                          calls.sourceMethodSignature(),
+                          overridingMethodSig,
+                          calls.invokableStmt(),
+                          calls.implicitInvocation()));
                 }
               }
             });
@@ -1106,100 +1251,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    */
   protected static Optional<? extends SootMethod> findConcreteMethod(
       @NonNull View view, @NonNull MethodSignature sig) {
-    SootClass startClass = view.getClass(sig.getDeclClassType()).orElse(null);
-
-    if (startClass == null) {
-      logger.warn(
-          "Could not find \""
-              + sig.getDeclClassType()
-              + "\" of method"
-              + sig
-              + " to resolve the concrete method");
-      return Optional.empty();
-    }
-    MethodSubSignature methodSig = sig.getSubSignature();
-
-    // search method current class and in superclasses
-    Optional<? extends SootMethod> method = findMethodInHierarchy(view, startClass, methodSig);
-    if (method.isPresent()) {
-      return method;
-    }
-
-    // search method in interfaces
-    Optional<? extends SootMethod> defaultMethod = findDefaultMethod(view, startClass, methodSig);
-    if (defaultMethod.isPresent()) {
-      return defaultMethod;
-    }
-
-    logger.warn(
-        "Could not find \""
-            + sig.getSubSignature()
-            + "\" in "
-            + sig.getDeclClassType().getClassName()
-            + " and in its superclasses and interfaces");
-    return Optional.empty();
-  }
-
-  /**
-   * Searches for a method matching the given sub-signature in the class hierarchy starting from the
-   * given class and traversing superclasses.
-   */
-  protected static Optional<SootMethod> findMethodInHierarchy(
-      @NonNull View view,
-      @NonNull SootClass sootClass,
-      @NonNull MethodSubSignature targetMethodSignature) {
-    SootMethod target = sootClass.getMethod(targetMethodSignature).orElse(null);
-    // check current class
-    if (target != null) {
-      return Optional.of(target);
-    }
-
-    ClassType superClassType = sootClass.getSuperclass().orElse(null);
-    // does not have a superclass
-    if (superClassType == null) {
-      return Optional.empty();
-    }
-    SootClass superclass = view.getClass(superClassType).orElse(null);
-    // superclass is mot in the view
-    if (superclass == null) {
-      return Optional.empty();
-    }
-
-    // method isn't found, continue with the superclass
-    return findMethodInHierarchy(view, superclass, targetMethodSignature);
-  }
-
-  /**
-   * Searches the default method that would be used as a target of the given SootClass and
-   * MethodSubSignature. All interfaces are checked and it returns that SootMethod object of the
-   * interface which is the subtype of all possible fitting default method.
-   *
-   * @param view The view contains the hierarchy information and the classes and methods
-   * @param sootClass the sootClass which defines the start of the search
-   * @param defaultSignature the method-subsignature which defines the target method
-   * @return An Optional containing the default method or an empty Optional if there is no default
-   *     method, or a superclass is not in the view.
-   */
-  protected static Optional<? extends SootMethod> findDefaultMethod(
-      @NonNull View view,
-      @NonNull SootClass sootClass,
-      @NonNull MethodSubSignature defaultSignature) {
-    TypeHierarchy typeHierarchy = view.getTypeHierarchy();
-    return typeHierarchy
-        .implementedInterfacesOf(sootClass.getType())
-        .flatMap(
-            classType ->
-                view
-                    .getMethod(
-                        view.getIdentifierFactory().getMethodSignature(classType, defaultSignature))
-                    .stream())
-        .reduce(
-            (currentLeastSubMethod, sootMethod) ->
-                typeHierarchy.isSubtype(
-                        currentLeastSubMethod.getDeclaringClassType(),
-                        sootMethod.getDeclaringClassType())
-                    ? sootMethod
-                    : currentLeastSubMethod);
+    return MethodLookup.lookup(view, sig.getDeclClassType(), sig.getSubSignature());
   }
 
   /** Returns true if the given class type represents an interface. */
