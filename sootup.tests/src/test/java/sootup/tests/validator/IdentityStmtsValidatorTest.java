@@ -114,6 +114,17 @@ public class IdentityStmtsValidatorTest {
   }
 
   @Test
+  public void testParameterRefInSecondBlock() {
+    // a branch to the @parameter1-assignment ends the starting block before it
+    List<ValidationException> validationExceptions =
+        identityStmtsValidator.validate(
+            getBody("<IdentityStmtsValidator: void testParameterRefInSecondBlock(int,int)>"),
+            jimpleView);
+
+    assertEquals(1, validationExceptions.size());
+  }
+
+  @Test
   public void testParameterRefsOutOfOrder() {
     List<ValidationException> validationExceptions =
         identityStmtsValidator.validate(
