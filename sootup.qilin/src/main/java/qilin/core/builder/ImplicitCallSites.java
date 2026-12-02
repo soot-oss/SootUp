@@ -26,12 +26,12 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import qilin.core.builder.callgraph.Edge;
 import qilin.core.pag.ContextMethod;
 import sootup.callgraph.MethodLookup;
+import sootup.callgraph.implicit.CallTargets;
 import sootup.callgraph.implicit.ImplicitCallContext;
 import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
@@ -55,6 +55,15 @@ public class ImplicitCallSites {
 
   private final ImplicitCallModel model;
   private final ImplicitCallContext context;
+
+  /** The context for virtual calls without targets at a fixpoint, see {@link #withoutTargets} */
+  private final ImplicitCallContext unknownTargets;
+
+  /**
+   * Virtual calls that may have implicit invocations and have not been asked with unknown targets
+   */
+  private final Set<InvokableStmt> notAskedWithoutTargets =
+      Collections.newSetFromMap(new IdentityHashMap<>());
 
   /** Registers a synthetic statement of a method (in a context) as a call site. */
   private BiConsumer<ContextMethod, InvokableStmt> register = (m, s) -> {};
@@ -89,8 +98,12 @@ public class ImplicitCallSites {
             SootMethod::isConcrete,
             (caller, stmt) -> {
               Site site = sites.get(stmt);
-              return Optional.of(site == null || site.targets == null ? Set.of() : site.targets);
+              return CallTargets.known(
+                  site == null || site.targets == null ? Set.of() : site.targets);
             });
+    this.unknownTargets =
+        ImplicitCallContext.of(
+            methodLookup, SootMethod::isConcrete, (caller, stmt) -> CallTargets.unknown());
   }
 
   public void setRegister(BiConsumer<ContextMethod, InvokableStmt> register) {
@@ -113,12 +126,15 @@ public class ImplicitCallSites {
         site = new Site(body);
         site.contexts.add(m);
         List<AbstractInstanceInvokeExpr> invokes = model.resolve(context, body, stmt);
-        if (invokes.isEmpty() && !isVirtual(stmt)) {
-          // only virtual calls get new targets that can fire a rule
+        if (invokes.isEmpty() && (!isVirtual(stmt) || !model.mayApply(context, stmt))) {
+          // only virtual calls that a rule may apply to get new targets that can fire a rule
           none.add(stmt);
           continue;
         }
         sites.put(stmt, site);
+        if (isVirtual(stmt)) {
+          notAskedWithoutTargets.add(stmt);
+        }
         addInvokes(stmt, site, invokes);
       } else if (site.contexts.add(m)) {
         for (InvokableStmt synthetic : site.invokes.values()) {
@@ -138,6 +154,27 @@ public class ImplicitCallSites {
     if (site.targets.add(edge.tgt().getSignature())) {
       addInvokes(stmt, site, model.resolve(context, site.body, stmt));
     }
+  }
+
+  /**
+   * At a fixpoint of the solver: asks the model again, with {@link CallTargets.Unknown unknown}
+   * targets, for the virtual calls that still have no targets, i.e. whose receivers no analyzed
+   * code creates, e.g. an executor from a library factory. Each call is asked once.
+   *
+   * @return whether new implicit invocations were registered
+   */
+  public boolean withoutTargets() {
+    boolean added = false;
+    for (InvokableStmt stmt : new ArrayList<>(notAskedWithoutTargets)) {
+      Site site = sites.get(stmt);
+      if (site.targets == null || site.targets.isEmpty()) {
+        int before = site.invokes.size();
+        addInvokes(stmt, site, model.resolve(unknownTargets, site.body, stmt));
+        added |= site.invokes.size() > before;
+      }
+    }
+    notAskedWithoutTargets.clear();
+    return added;
   }
 
   private void addInvokes(InvokableStmt stmt, Site site, List<AbstractInstanceInvokeExpr> invokes) {

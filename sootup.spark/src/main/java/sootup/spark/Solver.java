@@ -28,6 +28,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,7 @@ import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
 import sootup.callgraph.GraphBasedCallGraph;
 import sootup.callgraph.MethodLookup;
 import sootup.callgraph.MutableCallGraph;
+import sootup.callgraph.implicit.CallTargets;
 import sootup.callgraph.implicit.ImplicitCallContext;
 import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
@@ -86,6 +88,19 @@ class Solver {
   private CallResolver callResolver;
   private ImplicitCallContext implicitCallContext;
 
+  /**
+   * OTF mode: the context for virtual calls that still have no targets when points-to reaches a
+   * fixpoint, see {@link #implicitCallsWithoutTargets}.
+   */
+  private ImplicitCallContext unknownTargetsContext;
+
+  /**
+   * OTF mode: the virtual calls that may have implicit invocations, with the method that contains
+   * them, until points-to reaches a fixpoint.
+   */
+  private Map<InvokableStmt, MethodSignature> implicitCallSitesWithoutTargets =
+      new LinkedHashMap<>();
+
   /** OTF mode: synthetic statement of an implicit invocation -> the statement causing it. */
   private Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
 
@@ -123,7 +138,10 @@ class Solver {
             methodLookup,
             // OTF mode follows into every concrete method
             SootMethod::isConcrete,
-            (caller, stmt) -> Optional.of(callTargetsAt(caller, stmt)));
+            (caller, stmt) -> CallTargets.known(callTargetsAt(caller, stmt)));
+    this.unknownTargetsContext =
+        ImplicitCallContext.of(
+            methodLookup, SootMethod::isConcrete, (caller, stmt) -> CallTargets.unknown());
     if (this.sparkOptions.isOnFlyCallGraph()) {
       if (callGraph != null) {
         log.warn(
@@ -195,10 +213,10 @@ class Solver {
       MethodSignature method,
       Body body,
       InvokableStmt stmt,
-      List<MethodPAGStmtVisitor.PendingVirtualCall> pending) {
+      List<MethodPAGStmtVisitor.PendingVirtualCall> pending,
+      ImplicitCallContext context) {
     boolean added = false;
-    for (AbstractInstanceInvokeExpr invoke :
-        implicitCallModel.resolve(implicitCallContext, body, stmt)) {
+    for (AbstractInstanceInvokeExpr invoke : implicitCallModel.resolve(context, body, stmt)) {
       // invocations are equal by identity only
       if (otfImplicitInvokes.computeIfAbsent(stmt, k -> new HashSet<>()).add(invoke.toString())) {
         InvokableStmt synthetic = new JInvokeStmt(invoke, stmt.getPositionInfo());
@@ -207,6 +225,31 @@ class Solver {
             new MethodPAGStmtVisitor.PendingVirtualCall(
                 method, invoke, Optional.empty(), synthetic));
         added = true;
+      }
+    }
+    return added;
+  }
+
+  /**
+   * OTF mode, at a fixpoint: asks the model again, with {@link CallTargets.Unknown unknown}
+   * targets, for the virtual calls that may have implicit invocations and still have no targets.
+   * Each call is asked once. Returns whether there were new implicit invocations.
+   */
+  private boolean implicitCallsWithoutTargets(
+      Map<MethodSignature, Body> bodies, List<MethodPAGStmtVisitor.PendingVirtualCall> pending) {
+    boolean added = false;
+    List<Map.Entry<InvokableStmt, MethodSignature>> sites =
+        new ArrayList<>(implicitCallSitesWithoutTargets.entrySet());
+    implicitCallSitesWithoutTargets.clear();
+    for (Map.Entry<InvokableStmt, MethodSignature> site : sites) {
+      if (callTargetsAt(site.getValue(), site.getKey()).isEmpty()) {
+        added |=
+            addImplicitCalls(
+                site.getValue(),
+                bodies.get(site.getValue()),
+                site.getKey(),
+                pending,
+                unknownTargetsContext);
       }
     }
     return added;
@@ -296,7 +339,12 @@ class Solver {
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
         for (Stmt stmt : body.getStmts()) {
           if (stmt.isInvokableStmt() && stmt.asInvokableStmt().getInvokeExpr().isPresent()) {
-            addImplicitCalls(sig, body, stmt.asInvokableStmt(), pending);
+            InvokableStmt call = stmt.asInvokableStmt();
+            addImplicitCalls(sig, body, call, pending, implicitCallContext);
+            if (virtualCall(call).isPresent()
+                && implicitCallModel.mayApply(implicitCallContext, call)) {
+              implicitCallSitesWithoutTargets.put(call, sig);
+            }
           }
         }
         changed = true;
@@ -345,9 +393,16 @@ class Solver {
 
       // 4. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
       for (CallSite site : newTargets) {
-        if (addImplicitCalls(site.source(), bodies.get(site.source()), site.stmt(), pending)) {
+        if (addImplicitCalls(
+            site.source(), bodies.get(site.source()), site.stmt(), pending, implicitCallContext)) {
           changed = true;
         }
+      }
+
+      // 5. At a fixpoint, calls still without targets have receivers that no analyzed code
+      // creates, e.g. an executor from a library factory: ask with unknown targets once.
+      if (!changed) {
+        changed = implicitCallsWithoutTargets(bodies, pending);
       }
     }
   }
