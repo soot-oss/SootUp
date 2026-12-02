@@ -48,8 +48,10 @@ import sootup.core.types.ClassType;
  * virtualedges.xml}). Each {@code edge} element becomes one rule. Supported targets are {@code
  * direct} targets on the receiver ({@code target-position="base"}) or on an argument ({@code
  * target-position="argument"}), with optional {@code declaringclass} and {@code parameterMappings},
- * and {@code indirect} targets with nested {@code direct} targets. Other targets, e.g. {@code
- * deferred} ones, are skipped.
+ * and {@code indirect} targets with nested {@code direct} targets. Other targets are skipped, e.g.
+ * {@code deferred} ones, with which Soot's SPARK creates an object for the return value of a call
+ * into code that it does not analyze, e.g. the {@code Spliterator} of {@code List.spliterator()}:
+ * they are not calls.
  *
  * <p>The {@code requiredType} of an edge, the type that Soot requires of the values on which the
  * targets are called, becomes the {@link ImplicitCallTarget.Direct#declaringClass()} of the targets
