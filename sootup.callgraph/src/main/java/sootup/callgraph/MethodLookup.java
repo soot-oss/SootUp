@@ -39,6 +39,7 @@ import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.MethodSubSignature;
 import sootup.core.typehierarchy.TypeHierarchy;
 import sootup.core.types.ClassType;
+import sootup.core.types.Type;
 import sootup.core.views.View;
 
 /**
@@ -148,7 +149,7 @@ public final class MethodLookup {
    */
   @NonNull
   public Optional<SootMethod> dispatch(@NonNull ClassType receiver, @NonNull MethodSignature sig) {
-    if (!mayReceive(receiver, sig.getDeclClassType())) {
+    if (!mayBeSubtype(receiver, sig.getDeclClassType())) {
       return Optional.empty();
     }
     Optional<SootMethod> resolved = find(sig);
@@ -159,12 +160,27 @@ public final class MethodLookup {
   }
 
   /**
-   * Whether an instance of {@code receiver} can be the receiver of a call that names {@code
-   * referenced}: true unless both are in the view, {@code receiver} is not a subtype of {@code
-   * referenced}, and all supertypes of {@code receiver} are in the view. Cached.
+   * Like {@link #dispatch(ClassType, MethodSignature)}, but also empty if the receiver cannot be
+   * held by the local of the call: {@code declaredType} is the static type of the receiver local,
+   * e.g. a cast narrower than the class that the call names. Other declared types, e.g. arrays, are
+   * not checked.
    */
-  private boolean mayReceive(@NonNull ClassType receiver, @NonNull ClassType referenced) {
-    if (receiver.equals(referenced)) {
+  @NonNull
+  public Optional<SootMethod> dispatch(
+      @NonNull ClassType receiver, @NonNull Type declaredType, @NonNull MethodSignature sig) {
+    if (declaredType instanceof ClassType declaredClass && !mayBeSubtype(receiver, declaredClass)) {
+      return Optional.empty();
+    }
+    return dispatch(receiver, sig);
+  }
+
+  /**
+   * Whether an instance of {@code receiver} may be an instance of {@code type}: true unless both
+   * are in the view, {@code receiver} is not a subtype of {@code type}, and all supertypes of
+   * {@code receiver} are in the view. Cached.
+   */
+  private boolean mayBeSubtype(@NonNull ClassType receiver, @NonNull ClassType type) {
+    if (receiver.equals(type)) {
       return true;
     }
     dropCachesIfHierarchyChanged();
@@ -176,14 +192,14 @@ public final class MethodLookup {
         perClass = prev;
       }
     }
-    Boolean result = perClass.get(referenced);
+    Boolean result = perClass.get(type);
     if (result == null) {
       result =
           !typeHierarchy.contains(receiver)
-              || !typeHierarchy.contains(referenced)
-              || typeHierarchy.isSubtype(referenced, receiver)
+              || !typeHierarchy.contains(type)
+              || typeHierarchy.isSubtype(type, receiver)
               || !hasCompleteSupertypes(receiver);
-      perClass.put(referenced, result);
+      perClass.put(type, result);
     }
     return result;
   }

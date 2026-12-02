@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import sootup.core.model.SootMethod;
 import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
+import sootup.core.types.ClassType;
 import sootup.java.bytecode.frontend.inputlocation.DefaultRuntimeAnalysisInputLocation;
 import sootup.java.bytecode.frontend.inputlocation.JavaClassPathAnalysisInputLocation;
 import sootup.java.core.JavaIdentifierFactory;
@@ -209,5 +210,23 @@ public class MethodLookupTest {
     assertEquals(
         Optional.of(sig("<ml.Unrelated: void execute(java.lang.Runnable)>")),
         dispatch(fixture, "ml.Unrelated", "<does.not.Exist: void execute(java.lang.Runnable)>"));
+  }
+
+  @Test
+  public void dispatchRefusesReceiversThatTheLocalCannotHold() {
+    MethodLookup fixture = dispatchFixture();
+    ClassType b = factory.getClassType("ml.B");
+    MethodSignature execute = sig("<ml.B: void execute(java.lang.Runnable)>");
+    Optional<MethodSignature> selected = Optional.of(execute);
+    // a B cannot be in a local of type C, a subclass of B
+    assertEquals(
+        Optional.empty(),
+        fixture.dispatch(b, factory.getClassType("ml.C"), execute).map(SootMethod::getSignature));
+    assertEquals(selected, fixture.dispatch(b, b, execute).map(SootMethod::getSignature));
+    assertEquals(
+        selected,
+        fixture
+            .dispatch(b, factory.getClassType("java.lang.Object"), execute)
+            .map(SootMethod::getSignature));
   }
 }
