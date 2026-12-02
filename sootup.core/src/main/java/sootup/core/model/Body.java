@@ -156,46 +156,9 @@ public class Body implements HasPosition {
     if (i < 0 || i >= methodSignature.getParameterTypes().size()) {
       throw new IllegalArgumentException("There exists no Parameter Local with index " + i + "!");
     }
-    return getParameterLocal(getStartingStmts(), getFirstParameterIndex(), i);
-  }
-
-  /**
-   * Get all the LHS of the identity statements assigning from parameter references.
-   *
-   * @return a list of size as per <code>getMethod().getParameterCount()</code> with all elements
-   *     ordered as per the parameter index.
-   * @throws IllegalStateException if a parameter is not assigned at its position
-   */
-  @NonNull
-  public Collection<Local> getParameterLocals() {
-    int parameterCount = methodSignature.getParameterTypes().size();
-    final List<Local> retVal = new ArrayList<>(parameterCount);
-    if (parameterCount > 0) {
-      List<Stmt> startingStmts = getStartingStmts();
-      int firstParameterIndex = getFirstParameterIndex();
-      for (int i = 0; i < parameterCount; i++) {
-        retVal.add(getParameterLocal(startingStmts, firstParameterIndex, i));
-      }
-    }
-    return Collections.unmodifiableCollection(retVal);
-  }
-
-  /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
-  @NonNull
-  private List<Stmt> getStartingStmts() {
-    BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
-    return startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
-  }
-
-  /** The index of the \@parameter0-assignment in the starting block: after the \@this-assignment */
-  private int getFirstParameterIndex() {
-    return getThisStmt() == null ? 0 : 1;
-  }
-
-  /** The LHS of the \@parameter i-assignment, which is at index firstParameterIndex + i */
-  @NonNull
-  private Local getParameterLocal(List<Stmt> startingStmts, int firstParameterIndex, int i) {
-    int index = firstParameterIndex + i;
+    List<Stmt> startingStmts = getStartingStmts();
+    // the \@parameter-assignments follow the \@this-assignment
+    int index = (getThisStmt() == null ? 0 : 1) + i;
     if (index >= startingStmts.size()) {
       // the starting block ends before the position of parameter i
       throw notAssignedAtItsPosition(i);
@@ -209,6 +172,30 @@ public class Body implements HasPosition {
       }
     }
     throw notAssignedAtItsPosition(i);
+  }
+
+  /**
+   * Get all the LHS of the identity statements assigning from parameter references.
+   *
+   * @return a list of size as per <code>getMethod().getParameterCount()</code> with all elements
+   *     ordered as per the parameter index.
+   * @throws IllegalStateException if a parameter is not assigned at its position
+   */
+  @NonNull
+  public Collection<Local> getParameterLocals() {
+    int parameterCount = methodSignature.getParameterTypes().size();
+    final List<Local> retVal = new ArrayList<>(parameterCount);
+    for (int i = 0; i < parameterCount; i++) {
+      retVal.add(getParameterLocal(i));
+    }
+    return Collections.unmodifiableCollection(retVal);
+  }
+
+  /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
+  @NonNull
+  private List<Stmt> getStartingStmts() {
+    BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
+    return startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
   }
 
   @NonNull
