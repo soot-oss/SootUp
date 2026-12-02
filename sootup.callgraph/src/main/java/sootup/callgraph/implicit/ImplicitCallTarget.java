@@ -30,7 +30,8 @@ import sootup.core.signatures.MethodSubSignature;
 import sootup.core.types.ClassType;
 
 /**
- * A method that a call invokes implicitly. Positions denote the values of the call that owns the
+ * What a call does implicitly: a method that it invokes ({@link Direct}, {@link Indirect}), or an
+ * object that it returns ({@link Returned}). Positions denote the values of the call that owns the
  * target: {@link #RECEIVER} is the receiver of the call, other positions are argument indices.
  */
 public sealed interface ImplicitCallTarget {
@@ -83,4 +84,14 @@ public sealed interface ImplicitCallTarget {
       targets = List.copyOf(targets);
     }
   }
+
+  /**
+   * The call returns an object of the given type that the analysis does not see created, e.g. the
+   * {@link java.util.Spliterator} of {@link java.util.List#spliterator()} when the code of the list
+   * is not analyzed. A points-to analysis gives the value of the call an object of this type, so
+   * that the calls on it have a receiver.
+   *
+   * @param type the type of the object, or null for the return type of the call
+   */
+  record Returned(@Nullable ClassType type) implements ImplicitCallTarget {}
 }
