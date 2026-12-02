@@ -156,7 +156,7 @@ public class Body implements HasPosition {
     if (i < 0 || i >= methodSignature.getParameterTypes().size()) {
       throw new IllegalArgumentException("There exists no Parameter Local with index " + i + "!");
     }
-    return getParameterLocal(getPreamble(), getFirstParameterIndex(), i);
+    return getParameterLocal(getStartingStmts(), getFirstParameterIndex(), i);
   }
 
   /**
@@ -171,10 +171,10 @@ public class Body implements HasPosition {
     int parameterCount = methodSignature.getParameterTypes().size();
     final List<Local> retVal = new ArrayList<>(parameterCount);
     if (parameterCount > 0) {
-      List<Stmt> preamble = getPreamble();
+      List<Stmt> startingStmts = getStartingStmts();
       int firstParameterIndex = getFirstParameterIndex();
       for (int i = 0; i < parameterCount; i++) {
-        retVal.add(getParameterLocal(preamble, firstParameterIndex, i));
+        retVal.add(getParameterLocal(startingStmts, firstParameterIndex, i));
       }
     }
     return Collections.unmodifiableCollection(retVal);
@@ -182,7 +182,7 @@ public class Body implements HasPosition {
 
   /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
   @NonNull
-  private List<Stmt> getPreamble() {
+  private List<Stmt> getStartingStmts() {
     BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
     return startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
   }
@@ -194,15 +194,13 @@ public class Body implements HasPosition {
 
   /** The LHS of the \@parameter i-assignment, which is at index firstParameterIndex + i */
   @NonNull
-  private Local getParameterLocal(List<Stmt> preamble, int firstParameterIndex, int i) {
+  private Local getParameterLocal(List<Stmt> startingStmts, int firstParameterIndex, int i) {
     int index = firstParameterIndex + i;
-    // a starting block that ends before the index has no stmt where parameter i must be assigned
-    boolean startingBlockReachesIndex = index < preamble.size();
-    return getParameterLocal(startingBlockReachesIndex ? preamble.get(index) : null, i);
-  }
-
-  @NonNull
-  private Local getParameterLocal(@Nullable Stmt stmt, int i) {
+    if (index >= startingStmts.size()) {
+      // the starting block ends before the position of parameter i
+      throw notAssignedAtItsPosition(i);
+    }
+    Stmt stmt = startingStmts.get(index);
     if (stmt instanceof JIdentityStmt) {
       JIdentityStmt identityStmt = (JIdentityStmt) stmt;
       if (identityStmt.getRightOp() instanceof JParameterRef
@@ -210,7 +208,12 @@ public class Body implements HasPosition {
         return identityStmt.getLeftOp();
       }
     }
-    throw new IllegalStateException(
+    throw notAssignedAtItsPosition(i);
+  }
+
+  @NonNull
+  private IllegalStateException notAssignedAtItsPosition(int i) {
+    return new IllegalStateException(
         "Parameter "
             + i
             + " of "
