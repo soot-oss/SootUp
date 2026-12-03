@@ -10,14 +10,14 @@
   {
     "version": "develop",
     "title": "develop",
-    "aliases": [
-      "latest"
-    ]
+    "aliases": []
   },
   {
     "version": "v3.0.1",
     "title": "v3.0.1",
-    "aliases": []
+    "aliases": [
+      "latest"
+    ]
   },
   {
     "version": "v3.0.0",
