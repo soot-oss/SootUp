@@ -342,6 +342,8 @@ class Solver {
     List<MethodPAGStmtVisitor.PendingVirtualCall> pending = new ArrayList<>();
     Set<ResolvedVirtualCall> resolved = new HashSet<>();
     Map<MethodSignature, Body> bodies = new HashMap<>();
+    OnTheFlyCallGraph otfCallGraph =
+        new OnTheFlyCallGraph(view, cg, worklist, callResolver, virtualCallResolver);
     ReflectiveCalls reflectiveCalls =
         sparkOptions.isTypesForInvoke()
             ? new ReflectiveCalls(
@@ -349,8 +351,7 @@ class Solver {
                 nodeFactory,
                 incrementalAnalysis,
                 methodLookup,
-                cg,
-                worklist,
+                otfCallGraph,
                 staticInitializerCalls::staticInitializersOf)
             : null;
 
@@ -365,6 +366,8 @@ class Solver {
         Optional<? extends SootMethod> methodOpt = view.getMethod(sig);
         if (methodOpt.isEmpty() || !methodOpt.get().hasBody()) continue;
         SootMethod method = methodOpt.get();
+        // as in the call graph algorithms, before the body is visited
+        CallFilter callFilter = otfCallGraph.callFilterOf(method);
         MethodPAGStmtVisitor visitor =
             MethodPAGStmtVisitor.builder()
                 .methodSignature(sig)
@@ -374,7 +377,7 @@ class Solver {
                 .nodeFactory(nodeFactory)
                 .otfContext(
                     new MethodPAGStmtVisitor.OtfContext(
-                        incrementalAnalysis, worklist, pending, methodLookup))
+                        incrementalAnalysis, otfCallGraph, pending, methodLookup))
                 .reflectionModel(reflectionModel)
                 .dynamicInvokeResolver(dynamicInvokeResolver)
                 .build();
@@ -382,9 +385,11 @@ class Solver {
         Body body = body(method);
         bodies.put(sig, body);
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
-        addStaticInitializerCalls(method, body, cg, worklist);
+        addStaticInitializerCalls(method, body, callFilter, otfCallGraph);
         for (Stmt stmt : body.getStmts()) {
-          if (stmt.isInvokableStmt() && stmt.asInvokableStmt().getInvokeExpr().isPresent()) {
+          if (stmt.isInvokableStmt()
+              && stmt.asInvokableStmt().getInvokeExpr().isPresent()
+              && callFilter.resolves(stmt.asInvokableStmt())) {
             InvokableStmt call = stmt.asInvokableStmt();
             addImplicitCalls(sig, body, call, pending, implicitCallContext);
             if (virtualCall(call).isPresent()
@@ -394,7 +399,7 @@ class Solver {
           }
         }
         if (reflectiveCalls != null) {
-          reflectiveCalls.collect(sig, body);
+          reflectiveCalls.collect(sig, body, callFilter);
         }
         changed = true;
       }
@@ -417,16 +422,12 @@ class Solver {
           ResolvedVirtualCall key = new ResolvedVirtualCall(call.srcSig(), call.stmt(), targetSig);
           if (!resolved.add(key)) continue;
 
-          // Add to call graph.
-          if (!cg.containsMethod(targetSig)) {
-            cg.addMethod(targetSig);
-            worklist.add(targetSig);
-          }
           CallGraph.Call newCall =
               callSite == call.stmt()
                   ? new CallGraph.Call(call.srcSig(), targetSig, callSite)
                   : new CallGraph.Call(call.srcSig(), targetSig, callSite, expr);
-          if (cg.addCallIfAbsent(newCall) && !newCall.isImplicit()) {
+          if (!otfCallGraph.addCall(newCall)) continue;
+          if (!newCall.isImplicit()) {
             newTargets.add(new CallSite(call.srcSig(), callSite));
           }
           // Install this/param/return edges via the source method's visitor.
@@ -555,16 +556,9 @@ class Solver {
    * e.g. accessing a static field, as the call graph algorithms do.
    */
   private void addStaticInitializerCalls(
-      SootMethod method, Body body, MutableCallGraph cg, Deque<MethodSignature> worklist) {
-    for (CallGraph.Call call : staticInitializerCalls.of(method, body, CallFilter.all()).values()) {
-      MethodSignature clinit = call.targetMethodSignature();
-      if (!cg.containsMethod(clinit)) {
-        cg.addMethod(clinit);
-        worklist.add(clinit);
-      }
-      if (!cg.containsCall(call.sourceMethodSignature(), clinit, call.invokableStmt())) {
-        cg.addCall(call.sourceMethodSignature(), clinit, call.invokableStmt());
-      }
+      SootMethod method, Body body, CallFilter callFilter, OnTheFlyCallGraph otfCallGraph) {
+    for (CallGraph.Call call : staticInitializerCalls.of(method, body, callFilter).values()) {
+      otfCallGraph.addAdmittedCall(call);
     }
   }
 

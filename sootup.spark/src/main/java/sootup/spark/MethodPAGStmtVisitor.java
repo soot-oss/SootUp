@@ -104,7 +104,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   /** Bag of OTF-only collaborators; null in CHA mode. */
   public record OtfContext(
       IncrementalPointsToAnalysis propagator,
-      java.util.Deque<MethodSignature> worklist,
+      OnTheFlyCallGraph callGraph,
       List<PendingVirtualCall> otfPendingVirtualCalls,
       MethodLookup methodLookup) {}
 
@@ -218,6 +218,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   private void handleInvokeExprOtf(
       AbstractInvokeExpr expr, Optional<Value> lhs, InvokableStmt stmt) {
+    if (!otfContext.callGraph().resolves(methodSignature, stmt)) {
+      // the CallResolver excludes the calls of the statement
+      return;
+    }
     if (expr instanceof JStaticInvokeExpr || expr instanceof JSpecialInvokeExpr) {
       // The reference can name a subclass of the declaring class, e.g. Sub.staticMethod() or
       // super.inherited(). Resolving it is enough: there is no receiver to select on, and a super
@@ -228,9 +232,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
               .find(expr.getMethodSignature())
               .map(SootMethod::getSignature)
               .orElse(expr.getMethodSignature());
-      installCallEdges(expr, lhs, targetSig);
       // Record direct call edge in the OTF call graph and enqueue the target.
-      addOtfCallEdge(targetSig, stmt);
+      if (addOtfCallEdge(targetSig, stmt)) {
+        installCallEdges(expr, lhs, targetSig);
+      }
       return;
     }
     if (expr instanceof JDynamicInvokeExpr dynamicInvokeExpr) {
@@ -254,15 +259,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
         .add(new PendingVirtualCall(methodSignature, expr, lhs, stmt));
   }
 
-  private void addOtfCallEdge(MethodSignature targetSig, InvokableStmt stmt) {
-    if (!(callGraph instanceof sootup.callgraph.MutableCallGraph mcg)) return;
-    if (!mcg.containsMethod(targetSig)) {
-      mcg.addMethod(targetSig);
-      otfContext.worklist().add(targetSig);
-    }
-    if (!mcg.containsCall(methodSignature, targetSig, stmt)) {
-      mcg.addCall(methodSignature, targetSig, stmt);
-    }
+  /** Adds the call to the OTF call graph; returns whether it is in the call graph */
+  private boolean addOtfCallEdge(MethodSignature targetSig, InvokableStmt stmt) {
+    return otfContext.callGraph().addCall(new CallGraph.Call(methodSignature, targetSig, stmt));
   }
 
   /**
