@@ -52,6 +52,7 @@ import sootup.callgraph.reflection.ReflectionModel;
 import sootup.callgraph.scope.CallResolver;
 import sootup.callgraph.scope.DefaultCallResolver;
 import sootup.callgraph.scope.VirtualCallResolver;
+import sootup.core.jimple.basic.EquivKey;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.expr.JInterfaceInvokeExpr;
 import sootup.core.jimple.common.expr.JVirtualInvokeExpr;
@@ -102,8 +103,9 @@ class Solver {
   /** OTF mode: synthetic statement of an implicit invocation -> the statement causing it. */
   private Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
 
-  /** OTF mode: per causing statement, its synthetic statements by the text of their invocation. */
-  private Map<InvokableStmt, Set<String>> otfImplicitInvokes = new IdentityHashMap<>();
+  /** OTF mode: per causing statement, the implicit invocations that are queued already. */
+  private Map<InvokableStmt, Set<EquivKey<AbstractInstanceInvokeExpr>>> otfImplicitInvokes =
+      new IdentityHashMap<>();
 
   /** Non-null only when {@link SparkOptions#isOnFlyCallGraph()} is set. */
   private IncrementalPointsToAnalysis incrementalAnalysis;
@@ -215,8 +217,10 @@ class Solver {
       ImplicitCallContext context) {
     boolean added = false;
     for (AbstractInstanceInvokeExpr invoke : implicitCallModel.resolve(context, body, stmt)) {
-      // invocations are equal by identity only
-      if (otfImplicitInvokes.computeIfAbsent(stmt, k -> new HashSet<>()).add(invoke.toString())) {
+      // the model creates new invocations each time: compare them by Jimple equivalence
+      if (otfImplicitInvokes
+          .computeIfAbsent(stmt, k -> new HashSet<>())
+          .add(new EquivKey<>(invoke))) {
         InvokableStmt synthetic = new JInvokeStmt(invoke, stmt.getPositionInfo());
         implicitCallSites.put(synthetic, stmt);
         pending.add(
