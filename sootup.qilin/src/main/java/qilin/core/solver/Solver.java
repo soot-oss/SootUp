@@ -22,6 +22,7 @@ import java.util.*;
 import qilin.core.PTA;
 import qilin.core.builder.CallGraphBuilder;
 import qilin.core.builder.ExceptionHandler;
+import qilin.core.builder.ImplicitCallSites;
 import qilin.core.builder.MethodNodeFactory;
 import qilin.core.builder.callgraph.Edge;
 import qilin.core.builder.callgraph.Kind;
@@ -110,6 +111,22 @@ public class Solver extends Propagator {
     cgb.initReachableMethods();
     processStmts(newRMs);
     pag.getAlloc().forEach((a, set) -> set.forEach(v -> propagatePTS(v, a)));
+    solveWorkList(newRMs, newPAGEdges, newThrows, newCalls);
+    // at a fixpoint, virtual calls without targets have receivers that no analyzed code creates;
+    // their implicit invocations can reach new code
+    while (cgb.getImplicitCalls().map(ImplicitCallSites::withoutTargets).orElse(false)) {
+      flushImplicitCalls();
+      activateConstraints(newCalls, newRMs, newThrows, newPAGEdges);
+      solveWorkList(newRMs, newPAGEdges, newThrows, newCalls);
+    }
+  }
+
+  /** Propagates the points-to sets until the work list is empty. */
+  private void solveWorkList(
+      QueueReader<ContextMethod> newRMs,
+      QueueReader<PagNode> newPAGEdges,
+      QueueReader<ExceptionThrowSite> newThrows,
+      QueueReader<VirtualCallSite> newCalls) {
     while (!valNodeWorkList.isEmpty()) {
       ValNode curr = valNodeWorkList.pollFirst();
       // Step 1: Resolving Direct Constraints

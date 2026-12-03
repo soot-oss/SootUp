@@ -140,6 +140,11 @@ class ImplicitResolution {
     new Thread();
   }
 
+  /** Not called from main: the executor is created by library code */
+  static void libraryExecutor() {
+    java.util.concurrent.Executors.newCachedThreadPool().execute(new Job());
+  }
+
   static void work() {
     Util.post(new OtherJob());
   }
