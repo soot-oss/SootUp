@@ -48,6 +48,7 @@ public class SparkCallGraphTest {
     SparkOptions options =
         SparkOptions.builder()
             .onFlyCallGraph(true) // grow the call graph with the points-to sets (default: false)
+            .rta(false) // true: one points-to set for all variables, not with onFlyCallGraph
             .ignoreBaseObjects(false) // true: field-based instead of field-sensitive
             .typesForSites(false) // true: one abstract object per type, not per `new`
             .simpleEdgesBidirectional(false) // true: unification-based (Steensgaard-like)

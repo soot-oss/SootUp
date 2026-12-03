@@ -117,6 +117,10 @@ class Solver {
         implicitCallModel != null ? implicitCallModel : ImplicitCallModel.threadStart();
     this.entryPoints = entryPoints;
     this.sparkOptions = sparkOptions != null ? sparkOptions : SparkOptions.defaultOptions();
+    if (this.sparkOptions.isRta() && this.sparkOptions.isOnFlyCallGraph()) {
+      throw new IllegalArgumentException(
+          "Incompatible options: rta needs a call graph up front, disable onFlyCallGraph");
+    }
     this.pag = new PAG(this.sparkOptions);
     this.implicitCallContext =
         ImplicitCallContext.of(
@@ -434,9 +438,28 @@ class Solver {
       PointsToAnalysis pta, MethodSignature source, AbstractInstanceInvokeExpr expr) {
     Set<MethodSignature> targets = new HashSet<>();
     for (AllocationNode o : pta.reachingObjects(expr.getBase(), source)) {
+      if (sparkOptions.isRta() && !canBeReceiver(o, expr)) continue;
       target(o, expr).ifPresent(targets::add);
     }
     return targets;
+  }
+
+  /**
+   * Whether the type of {@code o} allows it to be the receiver of {@code expr}. With {@code
+   * SparkOptions#isRta()}, the points-to set of a receiver also has objects of unrelated types,
+   * which could still dispatch to a method that they inherit from a common superclass. Objects
+   * whose relation to the called class is unknown, as one of the classes is missing, are kept.
+   */
+  private boolean canBeReceiver(AllocationNode o, AbstractInstanceInvokeExpr expr) {
+    ClassType called = expr.getMethodSignature().getDeclClassType();
+    Type type = o.getType();
+    if (o instanceof LambdaAllocationNode
+        || type.equals(called)
+        || view.getClass(called).isEmpty()
+        || (type instanceof ClassType classType && view.getClass(classType).isEmpty())) {
+      return true;
+    }
+    return view.getTypeHierarchy().isSubtype(called, type);
   }
 
   private record CallSite(MethodSignature source, InvokableStmt stmt) {}

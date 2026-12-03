@@ -43,6 +43,7 @@ import sootup.core.model.MemberResolution;
 import sootup.core.model.SootField;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
+import sootup.core.types.PrimitiveType;
 import sootup.core.types.Type;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.InstanceFieldRefNode;
@@ -139,7 +140,8 @@ public class PointsToAnalysis {
    * {@code b.f.g}.
    *
    * <p>In field-based mode ({@code SparkOptions#isIgnoreBaseObjects()}) the field is one global
-   * variable, so the result is what it points to, whatever the objects, as in Soot.
+   * variable, so the result is what it points to, whatever the objects, as in Soot. With {@code
+   * SparkOptions#isRta()}, the result is the points-to set that all variables share.
    *
    * @param objects the allocation sites whose field is queried
    * @param field the field, also as referenced through a subclass of the class that declares it
@@ -147,6 +149,11 @@ public class PointsToAnalysis {
    */
   public Set<AllocationNode> reachingObjects(
       @NonNull Set<AllocationNode> objects, @NonNull FieldSignature field) {
+    if (solver.getSparkOptions().isRta()) {
+      return field.getType() instanceof PrimitiveType
+          ? new LinkedHashSet<>()
+          : new LinkedHashSet<>(ptsOf(nodeFactory.singleVariable()));
+    }
     FieldSignature declared =
         MemberResolution.resolveField(solver.getView(), field)
             .<FieldSignature>map(SootField::getSignature)
@@ -167,7 +174,8 @@ public class PointsToAnalysis {
   /**
    * Returns the set of PAG vertices (other than the one for {@code value} itself) whose points-to
    * set shares at least one allocation with {@code reachingObjects(value, containingMethodSig)} —
-   * i.e. nodes that may refer to a common run-time object.
+   * i.e. nodes that may refer to a common run-time object. With {@code SparkOptions#isRta()}, all
+   * variables are the same vertex, so the result has no variables.
    */
   public Set<Node> aliases(@NonNull Value value, @NonNull MethodSignature containingMethodSig) {
     Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);

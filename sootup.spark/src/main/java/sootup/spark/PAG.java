@@ -49,6 +49,10 @@ public class PAG {
   }
 
   public void addEdge(Node source, Node target) {
+    if (options.isRta() && source.equals(target)) {
+      // all variables are one node: assignments, loads and stores have no effect
+      return;
+    }
     // a static field behaves like a global variable: writes and reads are assignments
     if (source instanceof StaticFieldRefNode && target instanceof VariableNode) {
       addEdge(source, target, PAGEdge.assignment());

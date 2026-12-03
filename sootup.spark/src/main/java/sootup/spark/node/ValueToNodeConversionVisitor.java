@@ -79,6 +79,7 @@ import sootup.core.model.SootField;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ArrayType;
+import sootup.core.types.PrimitiveType;
 import sootup.core.types.ReferenceType;
 import sootup.core.types.Type;
 import sootup.core.types.VoidType;
@@ -109,6 +110,9 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
    * Name of the pseudo field that represents all elements of an array; no Java field can have it
    */
   public static final String ARRAY_ELEMENT_FIELD_NAME = "<arrayElement>";
+
+  /** Name of the variable that stands for all variables; no Java variable can have it */
+  public static final String SINGLE_VARIABLE_NAME = "<anyVariable>";
 
   final @Nullable View view;
   Node node;
@@ -376,8 +380,38 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
     return builder.build();
   }
 
+  /**
+   * The node that stands for all variables, fields and array elements that can hold objects, with
+   * {@code SparkOptions#isRta()}.
+   */
+  @NonNull
+  public static VariableNode singleVariable(@NonNull IdentifierFactory identifierFactory) {
+    return VariableNode.builder()
+        .name(SINGLE_VARIABLE_NAME)
+        .type(identifierFactory.getClassType("java.lang.Object"))
+        .containingMethodSig(globalScope(identifierFactory))
+        .build();
+  }
+
+  /**
+   * With {@code SparkOptions#isRta()}, makes the {@link #singleVariable} the result for a variable
+   * of the given type, unless it is primitive and so can't hold objects.
+   *
+   * @return whether the result was set
+   */
+  private boolean convertToSingleVariable(@NonNull Type type) {
+    if (!sparkOptions.isRta() || type instanceof PrimitiveType) {
+      return false;
+    }
+    this.node = singleVariable(identifierFactory);
+    return true;
+  }
+
   @Override
   public void caseStaticFieldRef(@NonNull JStaticFieldRef ref) {
+    if (convertToSingleVariable(ref.getType())) {
+      return;
+    }
     this.node = globalField(resolve(ref.getFieldSignature()), globalScope);
   }
 
@@ -407,6 +441,9 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseInstanceFieldRef(@NonNull JInstanceFieldRef ref) {
+    if (convertToSingleVariable(ref.getType())) {
+      return;
+    }
     FieldSignature field = resolve(ref.getFieldSignature());
     if (sparkOptions.isIgnoreBaseObjects()) {
       // field-based: the field is one global variable, whatever object it belongs to
@@ -435,7 +472,7 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
       // Only arrays of references can hold objects. All elements of an array are modeled as one
       // field, independent of the index and of the static type of the array, so that a[0] and a[i]
       // as well as an Object[] and a String[] view of the same array refer to the same elements.
-      if (ref.getType() instanceof ReferenceType) {
+      if (ref.getType() instanceof ReferenceType && !convertToSingleVariable(ref.getType())) {
         this.node = arrayElements(ref.getBase().getName(), type, ref.getType());
       }
     }
@@ -469,6 +506,9 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseParameterRef(@NonNull JParameterRef ref) {
+    if (convertToSingleVariable(ref.getType())) {
+      return;
+    }
     this.node =
         VariableNode.builder()
             .name("@parameter" + ref.getIndex())
@@ -479,6 +519,9 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseThisRef(@NonNull JThisRef ref) {
+    if (convertToSingleVariable(ref.getType())) {
+      return;
+    }
     this.node =
         VariableNode.builder()
             .name("@this")
@@ -489,6 +532,9 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseLocal(@NonNull Local local) {
+    if (convertToSingleVariable(local.getType())) {
+      return;
+    }
     this.node =
         VariableNode.builder()
             .type(local.getType())

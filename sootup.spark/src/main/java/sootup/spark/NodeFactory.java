@@ -106,6 +106,15 @@ public class NodeFactory {
   }
 
   /**
+   * The node of all variables with {@code SparkOptions#isRta()}, see {@link
+   * ValueToNodeConversionVisitor#singleVariable}.
+   */
+  @NonNull
+  public VariableNode singleVariable() {
+    return ValueToNodeConversionVisitor.singleVariable(identifierFactory);
+  }
+
+  /**
    * Returns the edges that model the inner arrays of {@code target = new T[n1][n2]...}: like Soot,
    * each dimension below the outermost one gets an allocation, which is stored into the elements of
    * the enclosing array, also for dimensions without a given size.
@@ -129,6 +138,11 @@ public class NodeFactory {
     ArrayType enclosingType = (ArrayType) expr.getType();
     while (enclosingType.getElementType() instanceof ArrayType innerType) {
       AllocationNode inner = visitor.allocation(innerType);
+      if (sparkOptions.isRta()) {
+        edges.add(new SimpleImmutableEntry<>(inner, singleVariable()));
+        enclosingType = innerType;
+        continue;
+      }
       VariableNode innerVariable =
           VariableNode.builder()
               .name(enclosingName + "[]")

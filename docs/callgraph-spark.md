@@ -62,6 +62,7 @@ Every option, with its default:
 | Option | Default | Effect |
 |---|---|---|
 | `onFlyCallGraph` | `false` | Build the call graph together with the points-to sets instead of narrowing a CHA graph afterwards. Analyzes fewer methods, more precise points-to sets |
+| `rta` | `false` | One points-to set for all variables, fields and array elements, like Soot's `rta`. Cheapest, least precise. Takes precedence over `ignoreBaseObjects`; can't be combined with `onFlyCallGraph` (throws an `IllegalArgumentException`) |
 | `ignoreBaseObjects` | `false` | Field-based analysis: `a.f` and `b.f` are the same node, no matter what `a` and `b` point to. Cheaper, less precise |
 | `typesForSites` | `false` | One abstract object per *type* instead of per `new` statement. Smaller points-to sets, less precise |
 | `simpleEdgesBidirectional` | `false` | Make assignment edges bidirectional, which turns the analysis into a unification-based (Steensgaard-style) one. Cheaper, much less precise |
@@ -81,6 +82,12 @@ In the running example, this makes no difference, since every class is instantia
 
 `SparkOptions.vta()` combines `ignoreBaseObjects`, `typesForSites` and `simplifySccs` with a
 CHA-seeded graph, like Soot's `vta` option (Variable Type Analysis).
+
+`SparkOptions.rta()` combines `rta` and `typesForSites` with a CHA-seeded graph, like Soot's `rta`
+option (Rapid Type Analysis): a virtual call reaches every class that is instantiated in a method of
+the CHA graph and is a subtype of the called class. The
+[RTA algorithm](callgraph-cha-rta.md) only counts instantiations in methods that RTA itself reaches,
+so its call graph can be smaller.
 
 ## The `Spark` facade: points-to sets
 

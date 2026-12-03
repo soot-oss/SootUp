@@ -48,6 +48,24 @@ public class SparkOptions {
         .build();
   }
 
+  /**
+   * Options that emulate Rapid Type Analysis (Bacon and Sweeney, 1996), like Soot's {@code rta}
+   * option: a single points-to set for all variables ({@code rta}), with one abstract object per
+   * type ({@code typesForSites}), computed on a CHA call graph, which it then narrows (no {@code
+   * onFlyCallGraph}).
+   */
+  public static SparkOptions rta() {
+    return SparkOptions.builder().rta(true).typesForSites(true).onFlyCallGraph(false).build();
+  }
+
+  /**
+   * Uses a single points-to set for all variables, fields and array elements, like Soot's {@code
+   * rta}: a virtual call is resolved to all objects allocated in the methods of the call graph that
+   * the PAG is built on. Takes precedence over {@code ignoreBaseObjects}. As in Soot, incompatible
+   * with {@code onFlyCallGraph}.
+   */
+  @Builder.Default boolean rta = false;
+
   @Builder.Default boolean ignoreBaseObjects = false; // Field-based vs. field-sensitive
   @Builder.Default boolean parmsAsFields = false; // Represent params as field ref nodes
   @Builder.Default boolean returnsAsFields = false; // Represent returns as field ref nodes
