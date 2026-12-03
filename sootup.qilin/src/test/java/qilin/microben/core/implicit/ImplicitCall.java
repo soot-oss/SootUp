@@ -37,6 +37,27 @@ public class ImplicitCall {
     void submit(Job job) {} // modeled to call job.work()
   }
 
+  static class ViaNative implements Job {
+    public void work() {}
+  }
+
+  static class Dropped implements Job {
+    public void work() {}
+  }
+
+  /** Drops its jobs */
+  static class DroppingScheduler extends Scheduler {
+    void submit(Job job) {}
+  }
+
+  /** No allocation reaches the scheduler that native code returns */
+  static native Scheduler nativeScheduler();
+
+  /** The scheduler reaches the call only through the parameter */
+  static void submitTo(Scheduler scheduler) {
+    scheduler.submit(new Dropped());
+  }
+
   static class Worker extends Thread {
     public void run() {}
   }
@@ -50,5 +71,7 @@ public class ImplicitCall {
     new Scheduler().submit(new Passed());
     new Worker().start();
     new Thread(new Task()).start();
+    nativeScheduler().submit(new ViaNative());
+    submitTo(new DroppingScheduler());
   }
 }

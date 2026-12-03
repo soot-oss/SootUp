@@ -1,5 +1,6 @@
 package sootup.callgraph.implicit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -15,11 +16,16 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.CallGraphConfig;
+import sootup.callgraph.MethodLookup;
 import sootup.callgraph.config.CallGraphConfigBuilder;
 import sootup.callgraph.scope.CallFilter;
 import sootup.callgraph.scope.CallResolver;
 import sootup.core.inputlocation.AnalysisInputLocation;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
+import sootup.core.jimple.common.stmt.InvokableStmt;
+import sootup.core.jimple.common.stmt.Stmt;
+import sootup.core.model.Body;
+import sootup.core.model.SootMethod;
 import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
@@ -210,6 +216,44 @@ public class ImplicitCallResolutionTest {
     Set<MethodSignature> rta = targets(rta(model()), fixture("void interfaceTypedExecutor()"));
     assertFalse(rta.contains(run));
     assertTrue(rta.contains(execute));
+  }
+
+  @Test
+  public void receiverCreatedByLibraryCodeFires() {
+    // the executor that executes the job is created by Executors.newCachedThreadPool()
+    MethodSignature entry = fixture("void libraryExecutor()");
+    for (CallGraph cg : callGraphs(view, model(), null, entry)) {
+      assertTrue(targets(cg, entry).contains(sig("<ir.Job: void run()>")));
+    }
+  }
+
+  @Test
+  public void knownTargetsWaitAndUnknownTargetsUseTheResolvedMethod() {
+    // execute() on the executor of Executors.newCachedThreadPool(): with no targets known yet the
+    // rule waits; with unknown targets the call resolves to Executor.execute(), the source
+    SootMethod method = view.getMethod(fixture("void libraryExecutor()")).orElseThrow();
+    Body body = method.getBody();
+    InvokableStmt execute =
+        body.getStmts().stream()
+            .filter(stmt -> stmt.isInvokableStmt())
+            .map(Stmt::asInvokableStmt)
+            .filter(
+                stmt ->
+                    stmt.getInvokeExpr()
+                        .map(e -> e.getMethodSignature().getName().equals("execute"))
+                        .orElse(false))
+            .findFirst()
+            .orElseThrow();
+    MethodLookup lookup = new MethodLookup(view);
+    ImplicitCallContext known =
+        ImplicitCallContext.of(
+            lookup, SootMethod::isConcrete, (caller, stmt) -> CallTargets.known(Set.of()));
+    ImplicitCallContext unknown =
+        ImplicitCallContext.of(
+            lookup, SootMethod::isConcrete, (caller, stmt) -> CallTargets.unknown());
+    assertTrue(model().resolve(known, body, execute).isEmpty());
+    assertEquals(1, model().resolve(unknown, body, execute).size());
+    assertTrue(model().mayApply(known, execute));
   }
 
   @Test

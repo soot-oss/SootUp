@@ -28,6 +28,7 @@ import org.jspecify.annotations.NonNull;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.model.Body;
+import sootup.core.types.ClassType;
 
 /**
  * Models calls that a method performs implicitly, e.g. {@code Thread.start()} calling {@code run()}
@@ -52,11 +53,53 @@ public interface ImplicitCallModel {
   @NonNull List<AbstractInstanceInvokeExpr> resolve(
       @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt);
 
+  /**
+   * Returns the types of the objects that the given call statement returns implicitly, see {@link
+   * ImplicitCallTarget.Returned}: the analysis does not see them created. The default is none.
+   *
+   * @param context the lookup and the analyzed methods of the analysis
+   * @param body the body that contains the statement
+   * @param stmt the call statement
+   * @return the types of the returned objects, empty if there are none
+   */
+  @NonNull
+  default List<ClassType> returnedObjects(
+      @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt) {
+    return List.of();
+  }
+
+  /**
+   * Whether the model may give the call statement implicit invocations, so that an analysis need
+   * not ask again for statements for which it is false. The default is true.
+   *
+   * @param context the lookup and the analyzed methods of the analysis
+   * @param stmt the call statement
+   */
+  default boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
+    return true;
+  }
+
   /** Returns a model without implicit calls. */
   @NonNull
   static ImplicitCallModel none() {
-    return (context, body, stmt) -> List.of();
+    return NONE;
   }
+
+  /** The model returned by {@link #none()} */
+  ImplicitCallModel NONE =
+      new ImplicitCallModel() {
+        @Override
+        @NonNull
+        public List<AbstractInstanceInvokeExpr> resolve(
+            @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt) {
+          return List.of();
+        }
+
+        @Override
+        public boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
+          return false;
+        }
+      };
 
   /** Returns a model in which {@code Thread.start()} calls {@code run()} on the thread. */
   @NonNull

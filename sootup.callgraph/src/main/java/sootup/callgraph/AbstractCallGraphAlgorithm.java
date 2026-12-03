@@ -33,6 +33,7 @@ import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import sootup.callgraph.CallGraph.Call;
+import sootup.callgraph.implicit.CallTargets;
 import sootup.callgraph.implicit.ImplicitCallContext;
 import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
@@ -52,6 +53,7 @@ import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JInterfaceInvokeExpr;
+import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
 import sootup.core.jimple.common.ref.JStaticFieldRef;
 import sootup.core.jimple.common.stmt.InvokableStmt;
@@ -127,6 +129,16 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    */
   @NonNull
   private final Map<InvokableStmt, InvokableStmt> implicitCallSites = new IdentityHashMap<>();
+
+  /**
+   * The virtual call statements that may have implicit invocations, in order, until the work list
+   * is done: those still without targets then are asked again with unknown targets.
+   */
+  @NonNull
+  private final Set<ImplicitCallSite> implicitCallSitesWithoutTargets = new LinkedHashSet<>();
+
+  /** A virtual call statement that may have implicit invocations, with the method containing it */
+  private record ImplicitCallSite(SootMethod source, InvokableStmt stmt) {}
 
   /** Creates a new call graph algorithm using the given view. */
   protected AbstractCallGraphAlgorithm(@NonNull View view) {
@@ -399,6 +411,15 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * @param cg the call graph object that is filled with the found methods and call edges.
    */
   final void processWorkList(Frontier frontier, MutableCallGraph cg) {
+    do {
+      processMethods(frontier, cg);
+      // the work list is done: calls still without targets have receivers that no processed code
+      // creates, which can make implicit calls reach new methods
+    } while (implicitCallsWithoutTargets(cg, frontier));
+  }
+
+  /** Processes the methods of the work list until it is empty. */
+  private void processMethods(Frontier frontier, MutableCallGraph cg) {
     while (!frontier.workList.isEmpty()) {
       MethodSignature currentMethodSignature = frontier.workList.pop();
       // skip if already processed
@@ -756,7 +777,20 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
         ImplicitCallContext.of(
             methodLookup,
             this::isAnalyzed,
-            (caller, stmt) -> Optional.of(callTargetsAt(cg, caller, stmt)));
+            (caller, stmt) -> CallTargets.known(callTargetsAt(cg, caller, stmt)));
+    if (isVirtualCall(invokableStmt) && implicitCallModel.mayApply(context, invokableStmt)) {
+      implicitCallSitesWithoutTargets.add(new ImplicitCallSite(sourceMethod, invokableStmt));
+    }
+    resolveImplicitCalls(sourceMethod, body, invokableStmt, context, add);
+  }
+
+  /** Resolves the implicit invocations that the model gives the statement in the context */
+  private void resolveImplicitCalls(
+      @NonNull SootMethod sourceMethod,
+      @NonNull Body body,
+      @NonNull InvokableStmt invokableStmt,
+      @NonNull ImplicitCallContext context,
+      @NonNull BiConsumer<InvokableStmt, MethodSignature> add) {
     for (AbstractInstanceInvokeExpr implicitInvoke :
         implicitCallModel.resolve(context, body, invokableStmt)) {
       InvokableStmt implicitStmt = new JInvokeStmt(implicitInvoke, invokableStmt.getPositionInfo());
@@ -769,6 +803,41 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                 }
               });
     }
+  }
+
+  /**
+   * Asks the model once more, with {@link CallTargets.Unknown unknown} targets, for the virtual
+   * calls that may have implicit invocations and still have no targets when the work list is done:
+   * their receivers are created by code that this algorithm does not analyze.
+   *
+   * @return whether new methods were added to the work list
+   */
+  private boolean implicitCallsWithoutTargets(MutableCallGraph cg, Frontier frontier) {
+    ImplicitCallContext unknownTargets =
+        ImplicitCallContext.of(
+            methodLookup, this::isAnalyzed, (caller, stmt) -> CallTargets.unknown());
+    for (ImplicitCallSite site : implicitCallSitesWithoutTargets) {
+      SootMethod sourceMethod = site.source();
+      if (!callTargetsAt(cg, sourceMethod.getSignature(), site.stmt()).isEmpty()) {
+        continue;
+      }
+      resolveImplicitCalls(
+          sourceMethod,
+          getBody(sourceMethod),
+          site.stmt(),
+          unknownTargets,
+          (implicitStmt, target) ->
+              addResolvedCall(sourceMethod, target, implicitStmt, cg, frontier));
+    }
+    implicitCallSitesWithoutTargets.clear();
+    return !frontier.workList.isEmpty();
+  }
+
+  /** Whether the statement makes a virtual or interface call */
+  private static boolean isVirtualCall(@NonNull InvokableStmt stmt) {
+    return stmt.getInvokeExpr()
+        .filter(e -> e instanceof AbstractInstanceInvokeExpr && !(e instanceof JSpecialInvokeExpr))
+        .isPresent();
   }
 
   /**
