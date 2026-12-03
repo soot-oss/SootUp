@@ -1,5 +1,13 @@
 [
   {
+    "version": "pr-1939",
+    "title": "Preview for PR-1939",
+    "aliases": [],
+    "properties": {
+      "hidden": true
+    }
+  },
+  {
     "version": "develop",
     "title": "latest",
     "aliases": [
