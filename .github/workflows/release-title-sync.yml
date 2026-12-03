@@ -20,6 +20,6 @@ jobs:
       startsWith(github.head_ref, 'release/prep-') &&
       github.event.pull_request.head.repo.full_name == github.repository
     # Reusable workflow: secure-software-engineering/actions/release/README.md
-    uses: secure-software-engineering/actions/.github/workflows/maven-release-title-sync.yml@c98577761faae44108ba0ec2de7ebd67ddd4b40b # develop
+    uses: secure-software-engineering/actions/.github/workflows/maven-release-title-sync.yml@12f3bf412cf580fc1da1b9b1bc95ffea39ec486a # develop
     secrets:
       release_pat: ${{ secrets.AUTO_MERGE_PAT }} # default GITHUB_TOKEN is blocked by branch protection
