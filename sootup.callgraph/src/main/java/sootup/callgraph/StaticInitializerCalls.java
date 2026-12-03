@@ -74,6 +74,24 @@ public final class StaticInitializerCalls {
   }
 
   /**
+   * The static initializers of the classes that declare the entry points, which the JVM runs before
+   * them; the call graph algorithms add them as roots with {@code seedEntryPointClinits}.
+   *
+   * @param entryPoints the entry points of the call graph
+   * @return the static initializers of the entry points' classes that are in the view
+   */
+  @NonNull
+  public List<MethodSignature> ofEntryPoints(@NonNull List<MethodSignature> entryPoints) {
+    IdentifierFactory identifierFactory = view.getIdentifierFactory();
+    return entryPoints.stream()
+        .map(
+            entryPoint ->
+                identifierFactory.getStaticInitializerSignature(entryPoint.getDeclClassType()))
+        .filter(clinit -> view.getMethod(clinit).isPresent())
+        .toList();
+  }
+
+  /**
    * Resolves all potential static initializer calls caused by the given source method. This method
    * iterates over the sorted blocks of the source method, tracking whether each block contains a
    * static initializer ({@code <clinit>}) call for a specific class type. If all visited
