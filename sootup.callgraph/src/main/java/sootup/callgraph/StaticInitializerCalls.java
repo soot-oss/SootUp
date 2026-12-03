@@ -28,7 +28,6 @@ import com.google.common.collect.Table;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
@@ -247,18 +246,11 @@ public final class StaticInitializerCalls {
     MethodSignature sourceSig = sourceMethod.getSignature();
 
     // static initializer call of class + all superclasses
-    Stream.concat(Stream.of(targetClass), typeHierarchy.superClassesOf(targetClass))
-        .map(
-            classType ->
-                view.getMethod(
-                    view.getIdentifierFactory().getStaticInitializerSignature(classType)))
-        .filter(Optional::isPresent)
-        .map(Optional::get)
+    staticInitializersOf(targetClass).stream()
         // eliminates self-calls caused by superClasses
-        .filter(targetMethod -> !targetMethod.getSignature().equals(sourceSig))
+        .filter(targetSig -> !targetSig.equals(sourceSig))
         .forEach(
-            targetMethod -> {
-              MethodSignature targetSig = targetMethod.getSignature();
+            targetSig -> {
               if (virtualCallResolver.tryAdvanceCall(sourceMethod, targetSig, invokableStmt)
                   == ExplorationVerdict.STOP) {
                 return;
@@ -269,10 +261,25 @@ public final class StaticInitializerCalls {
                   || clinitCallTable.get(targetClassType, currentBlock) == Boolean.FALSE) {
                 clinitCallTable.put(targetClassType, currentBlock, Boolean.TRUE);
                 Call callToAdd = new Call(sourceSig, targetSig, invokableStmt);
-                potentialClinitCalls.put(targetMethod.getDeclaringClassType(), callToAdd);
+                potentialClinitCalls.put(targetClassType, callToAdd);
               }
             });
     return potentialClinitCalls;
+  }
+
+  /**
+   * The existing static initializers that initializing the class runs: its own and those of its
+   * superclasses, e.g. when the class is instantiated or loaded reflectively.
+   *
+   * @param classType the class that is initialized
+   * @return the signatures of the static initializers, of the class first
+   */
+  @NonNull
+  public List<MethodSignature> staticInitializersOf(@NonNull ClassType classType) {
+    return Stream.concat(Stream.of(classType), typeHierarchy.superClassesOf(classType))
+        .map(type -> view.getIdentifierFactory().getStaticInitializerSignature(type))
+        .filter(signature -> view.getMethod(signature).isPresent())
+        .toList();
   }
 
   /**
