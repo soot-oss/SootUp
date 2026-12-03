@@ -23,8 +23,14 @@ package sootup.core.validation;
  */
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import sootup.core.graph.BasicBlock;
+import sootup.core.graph.ControlFlowGraph;
+import sootup.core.jimple.common.Value;
 import sootup.core.jimple.common.ref.JParameterRef;
 import sootup.core.jimple.common.ref.JThisRef;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
@@ -59,9 +65,6 @@ public class IdentityStmtsValidator implements BodyValidator {
     SootMethod method = sootMethodOpt.get();
     int paramCount = method.getParameterCount();
     boolean[] parameterRefs = new boolean[paramCount];
-
-    // TODO: enforce stmts[thisIdentityStmt?, parameterRefIdentityStmt*, ..., returnStmt], too -> or
-    // better create a preamble in the graph so that its not possible to insert it differently
 
     for (Stmt stmt : body.getControlFlowGraph().getNodes()) {
       if (stmt instanceof JIdentityStmt) {
@@ -100,6 +103,48 @@ public class IdentityStmtsValidator implements BodyValidator {
       }
     }
 
+    // the @this and @parameter identity stmts form the preamble of the body: they come first, in
+    // its
+    // starting block, @this before the parameters, the parameters in order, and nowhere else
+    ControlFlowGraph<?> graph = body.getControlFlowGraph();
+    BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
+    List<Stmt> startingStmts =
+        startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
+    Set<Stmt> preamble = new HashSet<>();
+    Set<Integer> orderedParameters = new HashSet<>();
+    int nextParameterIndex = 0;
+    for (Stmt stmt : startingStmts) {
+      if (!isThisOrParameterAssignment(stmt)) {
+        break;
+      }
+      preamble.add(stmt);
+      Value rightOp = ((JIdentityStmt) stmt).getRightOp();
+      if (rightOp instanceof JThisRef && preamble.size() > 1) {
+        exceptions.add(
+            new ValidationException(stmt, "@this-assignment must precede all other statements"));
+      }
+      if (rightOp instanceof JParameterRef) {
+        int index = ((JParameterRef) rightOp).getIndex();
+        // invalid and duplicate indices are reported above
+        if (index >= 0
+            && index < paramCount
+            && orderedParameters.add(index)
+            && index != nextParameterIndex++) {
+          exceptions.add(
+              new ValidationException(
+                  stmt, "@parameter-assignments must be in the order of the parameters"));
+        }
+      }
+    }
+    for (Stmt node : graph.getNodes()) {
+      if (isThisOrParameterAssignment(node) && !preamble.contains(node)) {
+        exceptions.add(
+            new ValidationException(
+                node,
+                "@this- and @parameter-assignments must precede all other statements, in the starting block"));
+      }
+    }
+
     if (method.isStatic() == hasThisLocal) {
       exceptions.add(
           new ValidationException(
@@ -119,5 +164,11 @@ public class IdentityStmtsValidator implements BodyValidator {
       }
     }
     return exceptions;
+  }
+
+  private static boolean isThisOrParameterAssignment(Stmt stmt) {
+    return stmt instanceof JIdentityStmt
+        && (((JIdentityStmt) stmt).getRightOp() instanceof JThisRef
+            || ((JIdentityStmt) stmt).getRightOp() instanceof JParameterRef);
   }
 }

@@ -70,8 +70,9 @@ import sootup.core.views.View;
  *       that it follows shows what it does itself. Which receivers the analysis considers, and so
  *       which targets, depends on the analysis: CHA dispatches a call that names {@code Thread} to
  *       {@code Thread.start()}, a points-to analysis that knows the receiver is a subclass that
- *       overrides {@code start()} does not. If the analysis does not give the targets, the resolved
- *       method stands for them.
+ *       overrides {@code start()} does not. If the targets are {@link CallTargets.Unknown unknown},
+ *       e.g. for an executor that code which the analysis does not analyze creates, the resolved
+ *       method stands for them; while they are known but empty, the rule does not fire yet.
  *   <li>A {@code super} or static call fires the rule if it resolves to the source, or to an
  *       implementation that the analysis does not follow.
  *   <li>A call that does not resolve fires the rule if it names the source's class, or a class in
@@ -133,6 +134,18 @@ public class RuleBasedImplicitCallModel implements ImplicitCallModel {
     return invokes;
   }
 
+  /** Whether a rule has the subsignature of the call, see {@link ImplicitCallModel#mayApply}. */
+  @Override
+  public boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
+    Optional<AbstractInvokeExpr> invokeExpr = stmt.getInvokeExpr();
+    if (invokeExpr.isEmpty()) {
+      return false;
+    }
+    MethodSubSignature subSignature = invokeExpr.get().getMethodSignature().getSubSignature();
+    return (invokeExpr.get() instanceof JStaticInvokeExpr ? staticRules : instanceRules)
+        .containsKey(subSignature);
+  }
+
   private List<ImplicitCall> matchingRules(
       ImplicitCallContext context,
       MethodSignature caller,
@@ -150,9 +163,9 @@ public class RuleBasedImplicitCallModel implements ImplicitCallModel {
     }
     Optional<SootMethod> resolved = context.methodLookup().find(invoked);
     // the targets of a virtual or interface call, as the analysis dispatches it
-    Optional<Set<MethodSignature>> targets =
+    CallTargets targets =
         staticCall || invokeExpr instanceof JSpecialInvokeExpr || resolved.isEmpty()
-            ? Optional.empty()
+            ? CallTargets.unknown()
             : context.callTargets(caller, stmt);
     List<ImplicitCall> rules = new ArrayList<>();
     for (ImplicitCall rule : candidates) {
@@ -172,7 +185,7 @@ public class RuleBasedImplicitCallModel implements ImplicitCallModel {
       ImplicitCall rule,
       MethodSignature invoked,
       Optional<SootMethod> resolved,
-      Optional<Set<MethodSignature>> targets) {
+      CallTargets targets) {
     MethodSignature source = rule.source();
     if (resolved.isEmpty()) {
       if (rule.staticSource()) {
@@ -194,10 +207,12 @@ public class RuleBasedImplicitCallModel implements ImplicitCallModel {
     if (!callsSource) {
       return false;
     }
-    if (targets.isEmpty()) {
+    if (!(targets instanceof CallTargets.Known known)) {
+      // the receivers are unknown: the resolved method stands for the targets
       return method.getSignature().equals(source) || !context.isAnalyzed(method);
     }
-    return targets.get().stream()
+    // no targets yet: the analysis asks again when the call gets some
+    return known.targets().stream()
         .anyMatch(
             target ->
                 target.equals(source)

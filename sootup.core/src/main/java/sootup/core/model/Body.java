@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.tuple.Pair;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import sootup.core.graph.BasicBlock;
 import sootup.core.graph.ControlFlowGraph;
 import sootup.core.graph.MutableBlockControlFlowGraph;
 import sootup.core.graph.MutableControlFlowGraph;
@@ -115,25 +116,23 @@ public class Body implements HasPosition {
     return locals;
   }
 
-  /** Return unit containing the \@this-assignment * */
+  /**
+   * Returns the \@this-assignment, which is the first stmt of the body of a non-static method (see
+   * {@link sootup.core.validation.IdentityStmtsValidator}).
+   *
+   * @return the \@this-assignment, or null if the body does not start with one
+   */
   @Nullable
   public Stmt getThisStmt() {
-    for (Stmt stmt : graph) {
-      if (stmt instanceof JIdentityStmt) {
-        if (((JIdentityStmt) stmt).getRightOp() instanceof JThisRef) {
-          return stmt;
-        }
-      } else {
-        // TODO: possible optimisation see getParameterLocals()
-        //  break;
-      }
+    Stmt first = graph.getStartingStmt();
+    if (first instanceof JIdentityStmt
+        && ((JIdentityStmt) first).getRightOp() instanceof JThisRef) {
+      return first;
     }
     return null;
-    //    throw new IllegalArgumentException("couldn't find this-assignment!" + " in " +
-    // getMethodSignature());
   }
 
-  /** Return LHS of the first identity stmt assigning from \@this. */
+  /** Return LHS of the \@this-assignment, or null if the body does not start with one. */
   @Nullable
   public Local getThisLocal() {
     final JIdentityStmt thisStmt = (JIdentityStmt) getThisStmt();
@@ -143,22 +142,28 @@ public class Body implements HasPosition {
     return thisStmt.getLeftOp();
   }
 
-  /** Return LHS of the first identity stmt assigning from \@parameter i. */
+  /**
+   * Return LHS of the identity stmt assigning from \@parameter i. The \@parameter-assignments
+   * follow the \@this-assignment, in the order of the parameters, in the starting block of the body
+   * (see {@link sootup.core.validation.IdentityStmtsValidator}), so parameter i is assigned at
+   * index {@code (hasThis ? 1 : 0) + i} of the starting block.
+   *
+   * @throws IllegalArgumentException if the method has no parameter i
+   * @throws IllegalStateException if parameter i is not assigned at its position
+   */
   @NonNull
   public Local getParameterLocal(int i) {
-    for (Stmt stmt : graph) {
-      // TODO: possible optimisation see getParameterLocals()
-      if (stmt instanceof JIdentityStmt) {
-        if (((JIdentityStmt) stmt).getRightOp() instanceof JParameterRef) {
-          JIdentityStmt idStmt = (JIdentityStmt) stmt;
-          JParameterRef pr = (JParameterRef) idStmt.getRightOp();
-          if (pr.getIndex() == i) {
-            return idStmt.getLeftOp();
-          }
-        }
-      }
+    if (i < 0 || i >= methodSignature.getParameterTypes().size()) {
+      throw new IllegalArgumentException("There exists no Parameter Local with index " + i + "!");
     }
-    throw new IllegalArgumentException("There exists no Parameter Local with index " + i + "!");
+    List<Stmt> startingStmts = getStartingStmts();
+    // the \@parameter-assignments follow the \@this-assignment
+    int index = (getThisStmt() == null ? 0 : 1) + i;
+    if (index >= startingStmts.size()) {
+      IllegalStateException parameterIndexComesAfterStartingBlock = notAssignedAtItsPosition(i);
+      throw parameterIndexComesAfterStartingBlock;
+    }
+    return parameterLocal(startingStmts.get(index), i);
   }
 
   /**
@@ -166,29 +171,56 @@ public class Body implements HasPosition {
    *
    * @return a list of size as per <code>getMethod().getParameterCount()</code> with all elements
    *     ordered as per the parameter index.
-   * @throws RuntimeException if a JParameterRef is missing
+   * @throws IllegalStateException if a parameter is not assigned at its position
    */
   @NonNull
   public Collection<Local> getParameterLocals() {
-    final List<Local> retVal = new ArrayList<>();
-    // TODO: [ms] performance: don't iterate over all stmt -> lazy vs freedom/error tolerance -> use
-    // fixed index positions at the beginning?
-    for (Stmt u : graph) {
-      if (u instanceof JIdentityStmt) {
-        JIdentityStmt idStmt = (JIdentityStmt) u;
-        if (idStmt.getRightOp() instanceof JParameterRef) {
-          JParameterRef pr = (JParameterRef) idStmt.getRightOp();
-          retVal.add(pr.getIndex(), idStmt.getLeftOp());
-        }
-      }
-      /*  if we restrict/define that IdentityStmts MUST be at the beginnging.
-      else{
-        break;
-      }
-      * */
-
+    int parameterCount = methodSignature.getParameterTypes().size();
+    List<Stmt> startingStmts = getStartingStmts();
+    // the \@parameter-assignments follow the \@this-assignment
+    int first = getThisStmt() == null ? 0 : 1;
+    if (first + parameterCount > startingStmts.size()) {
+      IllegalStateException firstParameterIndexComesAfterStartingBlock =
+          notAssignedAtItsPosition(Math.max(0, startingStmts.size() - first));
+      throw firstParameterIndexComesAfterStartingBlock;
+    }
+    List<Stmt> parameterStmts = startingStmts.subList(first, first + parameterCount);
+    final List<Local> retVal = new ArrayList<>(parameterCount);
+    for (int i = 0; i < parameterCount; i++) {
+      retVal.add(parameterLocal(parameterStmts.get(i), i));
     }
     return Collections.unmodifiableCollection(retVal);
+  }
+
+  /** The LHS of {@code stmt} if it is the \@parameter i-assignment */
+  @NonNull
+  private Local parameterLocal(@NonNull Stmt stmt, int i) {
+    if (stmt instanceof JIdentityStmt) {
+      JIdentityStmt identityStmt = (JIdentityStmt) stmt;
+      if (identityStmt.getRightOp() instanceof JParameterRef
+          && ((JParameterRef) identityStmt.getRightOp()).getIndex() == i) {
+        return identityStmt.getLeftOp();
+      }
+    }
+    IllegalStateException stmtIsNotTheParameterAssignment = notAssignedAtItsPosition(i);
+    throw stmtIsNotTheParameterAssignment;
+  }
+
+  /** The stmts of the starting block, which begins with the \@this- and \@parameter-assignments */
+  @NonNull
+  private List<Stmt> getStartingStmts() {
+    BasicBlock<?> startingBlock = graph.getStartingStmtBlock();
+    return startingBlock == null ? Collections.emptyList() : startingBlock.getStmts();
+  }
+
+  @NonNull
+  private IllegalStateException notAssignedAtItsPosition(int i) {
+    return new IllegalStateException(
+        "Parameter "
+            + i
+            + " of "
+            + methodSignature
+            + " is not assigned at its position in the body (see IdentityStmtsValidator)");
   }
 
   /**
