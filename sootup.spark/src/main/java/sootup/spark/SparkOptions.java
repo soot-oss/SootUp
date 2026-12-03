@@ -65,4 +65,12 @@ public class SparkOptions {
    * onFlyCallGraph}.
    */
   @Builder.Default boolean simplifySccs = false;
+
+  /**
+   * Keeps all objects in the points-to sets instead of only those that a local, cast or static
+   * field of its declared type can hold, like Soot's {@code ignore-types}. Filtering by type, the
+   * default, gives smaller and more precise sets; ignoring types keeps e.g. the objects that a cast
+   * rejects.
+   */
+  @Builder.Default boolean ignoreTypes = false;
 }
