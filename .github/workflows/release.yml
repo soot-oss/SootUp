@@ -23,7 +23,7 @@ jobs:
       contents: read
       pull-requests: write   # GITHUB_TOKEN approves the release PR it opens
     # Reusable workflow: secure-software-engineering/actions/release/README.md
-    uses: secure-software-engineering/actions/.github/workflows/maven-release-prepare.yml@6c1ea2e79815e27ef8346129f323b81a8bb61d19 # develop
+    uses: secure-software-engineering/actions/.github/workflows/maven-release-prepare.yml@a7685735dc42973727da4607945f17d0505566d9 # develop
     with:
       release_type: ${{ inputs.release_type }}
       head_branch: develop
