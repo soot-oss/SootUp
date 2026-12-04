@@ -41,6 +41,6 @@ jobs:
         run: rm -rf docs/api; mkdir -p docs/api; mv target/reports/apidocs/* docs/api
 
       - name: Deploy Documentation
-        uses: secure-software-engineering/actions/documentation/deployment@12f3bf412cf580fc1da1b9b1bc95ffea39ec486a # develop
+        uses: secure-software-engineering/actions/documentation/deployment@6c1ea2e79815e27ef8346129f323b81a8bb61d19 # develop
         with:
           version: ${{ github.ref_name }}
