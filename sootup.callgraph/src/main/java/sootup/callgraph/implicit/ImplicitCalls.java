@@ -58,15 +58,23 @@ final class ImplicitCalls {
       this.rules = rules;
     }
 
+    /** The rules for the identifier factory of the context's view */
+    private ImplicitCallModel model(ImplicitCallContext context) {
+      return models.computeIfAbsent(
+          context.view().getIdentifierFactory(),
+          factory -> new RuleBasedImplicitCallModel(rules.apply(factory)));
+    }
+
     @Override
     @NonNull
     public List<AbstractInstanceInvokeExpr> resolve(
         @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt) {
-      return models
-          .computeIfAbsent(
-              context.view().getIdentifierFactory(),
-              factory -> new RuleBasedImplicitCallModel(rules.apply(factory)))
-          .resolve(context, body, stmt);
+      return model(context).resolve(context, body, stmt);
+    }
+
+    @Override
+    public boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
+      return model(context).mayApply(context, stmt);
     }
   }
 

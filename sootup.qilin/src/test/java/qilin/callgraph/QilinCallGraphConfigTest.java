@@ -182,6 +182,10 @@ public class QilinCallGraphConfigTest extends QilinFrameworkTests {
         view.getIdentifierFactory()
             .getMethodSignature("java.lang.Thread", "run", "void", List.of());
     assertTrue(cg.callTargetsFrom(main).contains(threadRun));
+    // no allocation reaches the scheduler of native code: decided by the resolved submit()
+    assertTrue(cg.callTargetsFrom(main).contains(implicitMethod("$ViaNative", "work", List.of())));
+    // the DroppingScheduler reaches submitTo() through the parameter: its own submit() runs
+    assertFalse(cg.containsMethod(implicitMethod("$Dropped", "work", List.of())));
   }
 
   private CallGraph qilinCallGraph(View view, ClassType mainClass, ReflectionModel model) {

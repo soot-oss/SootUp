@@ -22,8 +22,6 @@ package sootup.callgraph.implicit;
  * #L%
  */
 
-import java.util.Optional;
-import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import org.jspecify.annotations.NonNull;
@@ -52,14 +50,13 @@ public interface ImplicitCallContext {
   boolean isAnalyzed(@NonNull SootMethod method);
 
   /**
-   * The methods that the analysis dispatches the call at {@code stmt} in {@code caller} to, as far
-   * as it knows them, e.g. those of the receiver classes it considers instantiated; empty if the
-   * analysis does not say. An analysis that finds more targets later asks the model again.
+   * What the analysis knows about the methods that the call at {@code stmt} in {@code caller}
+   * dispatches to, see {@link CallTargets}. {@link CallTargets.Unknown} if the analysis does not
+   * say.
    */
   @NonNull
-  default Optional<Set<MethodSignature>> callTargets(
-      @NonNull MethodSignature caller, @NonNull InvokableStmt stmt) {
-    return Optional.empty();
+  default CallTargets callTargets(@NonNull MethodSignature caller, @NonNull InvokableStmt stmt) {
+    return CallTargets.unknown();
   }
 
   /** The view of the analysis. */
@@ -77,7 +74,7 @@ public interface ImplicitCallContext {
   @NonNull
   static ImplicitCallContext of(
       @NonNull MethodLookup methodLookup, @NonNull Predicate<SootMethod> isAnalyzed) {
-    return of(methodLookup, isAnalyzed, (caller, stmt) -> Optional.empty());
+    return of(methodLookup, isAnalyzed, (caller, stmt) -> CallTargets.unknown());
   }
 
   /**
@@ -93,13 +90,11 @@ public interface ImplicitCallContext {
   static ImplicitCallContext of(
       @NonNull MethodLookup methodLookup,
       @NonNull Predicate<SootMethod> isAnalyzed,
-      @NonNull BiFunction<MethodSignature, InvokableStmt, Optional<Set<MethodSignature>>>
-          callTargets) {
+      @NonNull BiFunction<MethodSignature, InvokableStmt, CallTargets> callTargets) {
     return new ImplicitCallContext() {
       @Override
       @NonNull
-      public Optional<Set<MethodSignature>> callTargets(
-          @NonNull MethodSignature caller, @NonNull InvokableStmt stmt) {
+      public CallTargets callTargets(@NonNull MethodSignature caller, @NonNull InvokableStmt stmt) {
         return callTargets.apply(caller, stmt);
       }
 
