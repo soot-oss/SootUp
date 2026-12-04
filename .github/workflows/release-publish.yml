@@ -17,7 +17,7 @@ jobs:
   publish:
     name: Tag, deploy to Maven Central and advance develop
     # Reusable workflow: secure-software-engineering/actions/release/README.md
-    uses: secure-software-engineering/actions/.github/workflows/maven-release-publish.yml@6c1ea2e79815e27ef8346129f323b81a8bb61d19 # develop
+    uses: secure-software-engineering/actions/.github/workflows/maven-release-publish.yml@a7685735dc42973727da4607945f17d0505566d9 # develop
     permissions:
       contents: write
       pull-requests: write   # GITHUB_TOKEN approves the next-SNAPSHOT PR
