@@ -7,7 +7,7 @@
     <packaging>pom</packaging>
     <groupId>org.soot-oss</groupId>
     <artifactId>sootup</artifactId>
-    <version>3.0.2-SNAPSHOT</version>
+    <version>4.0.1-SNAPSHOT</version>
     <name>SootUp</name>
     <description>A new version of Soot with a completely overhauled architecture</description>
     <url>https://soot-oss.github.io/SootUp</url>
@@ -139,7 +139,7 @@
                     <plugin>
                         <groupId>org.codehaus.mojo</groupId>
                         <artifactId>versions-maven-plugin</artifactId>
-                        <version>2.25.2</version>
+                        <version>2.25.3</version>
                     </plugin>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
@@ -347,7 +347,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>license-maven-plugin</artifactId>
-                <version>2.9.0</version>
+                <version>2.10.0</version>
                 <configuration>
                     <failOnMissingHeader>${licence-check.failOnMissingHeader}</failOnMissingHeader>
                     <failOnNotUptodateHeader>${licence-check.failOnMissingHeader}</failOnNotUptodateHeader>

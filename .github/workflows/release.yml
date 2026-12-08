@@ -20,7 +20,7 @@ jobs:
   prepare-release:
     name: Open release PR against develop
     # Reusable workflow: secure-software-engineering/actions/release/README.md
-    uses: secure-software-engineering/actions/.github/workflows/maven-release-prepare.yml@c98577761faae44108ba0ec2de7ebd67ddd4b40b # develop
+    uses: secure-software-engineering/actions/.github/workflows/maven-release-prepare.yml@12f3bf412cf580fc1da1b9b1bc95ffea39ec486a # develop
     with:
       release_type: ${{ inputs.release_type }}
       head_branch: develop

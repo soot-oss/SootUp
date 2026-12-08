@@ -30,7 +30,7 @@ jobs:
 
       - name: Deploy SNAPSHOT version
         if: endsWith(env.PROJECT_VERSION, '-SNAPSHOT')
-        uses: secure-software-engineering/actions/deployment/maven-deployment@c98577761faae44108ba0ec2de7ebd67ddd4b40b # develop
+        uses: secure-software-engineering/actions/deployment/maven-deployment@12f3bf412cf580fc1da1b9b1bc95ffea39ec486a # develop
         with:
           java-distribution: temurin
           java-version: 17
