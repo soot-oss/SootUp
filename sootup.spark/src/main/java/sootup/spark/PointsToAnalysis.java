@@ -419,8 +419,9 @@ public class PointsToAnalysis {
 
   private boolean unionIntoHeap(
       AllocationNode obj, FieldSignature f, Set<AllocationNode> incoming) {
-    if (incoming.isEmpty()) return false;
-    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(incoming);
+    Set<AllocationNode> canBeHeld = typeFilter.filterArrayElements(obj, f, incoming);
+    if (canBeHeld.isEmpty()) return false;
+    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(canBeHeld);
   }
 
   private record HeapKey(AllocationNode obj, FieldSignature field) {

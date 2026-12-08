@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import sootup.core.model.SootClass;
+import sootup.core.signatures.FieldSignature;
 import sootup.core.typehierarchy.TypeHierarchy;
 import sootup.core.types.ArrayType;
 import sootup.core.types.ClassType;
@@ -40,6 +41,7 @@ import sootup.core.types.Type;
 import sootup.core.views.View;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.SyntheticClassType;
+import sootup.spark.node.ValueToNodeConversionVisitor;
 
 /**
  * Filters points-to sets by declared type, like Soot's type masks: a node of declared type {@code
@@ -83,6 +85,30 @@ final class TypeFilter {
   /** Whether the filter checks types, i.e. SPARK does not ignore them */
   boolean isEnabled() {
     return enabled;
+  }
+
+  /**
+   * The objects of {@code incoming} that can be stored into the field of the object: for the
+   * elements of an array, those of its element type; for other fields, all of them. Arrays are
+   * covariant: a local typed Object[] may point to a String[], and storing an Integer through it
+   * compiles. Only at runtime does the JVM reject the store, with an ArrayStoreException; without
+   * this filter, SPARK would add the Integer to the String[]. Stores into fields are not filtered,
+   * as in Soot: Java only allows storing a value whose static type is a subtype of the field's, and
+   * the local it comes from already holds only objects of that type.
+   */
+  @NonNull Set<AllocationNode> filterArrayElements(
+      @NonNull AllocationNode object,
+      @NonNull FieldSignature field,
+      @NonNull Set<AllocationNode> incoming) {
+    if (object.getType() instanceof ArrayType arrayType && isArrayElementField(field)) {
+      return filter(arrayType.getElementType(), incoming);
+    }
+    return incoming;
+  }
+
+  private static boolean isArrayElementField(FieldSignature field) {
+    return field.getDeclClassType().equals(SyntheticClassType.GLOBAL)
+        && field.getName().equals(ValueToNodeConversionVisitor.ARRAY_ELEMENT_FIELD_NAME);
   }
 
   /** The objects of {@code incoming} that a node of the declared type can hold */
