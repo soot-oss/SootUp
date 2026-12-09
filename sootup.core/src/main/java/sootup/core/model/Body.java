@@ -36,6 +36,7 @@ import sootup.core.graph.ControlFlowGraph;
 import sootup.core.graph.MutableBlockControlFlowGraph;
 import sootup.core.graph.MutableControlFlowGraph;
 import sootup.core.jimple.basic.*;
+import sootup.core.jimple.common.Immediate;
 import sootup.core.jimple.common.LValue;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
@@ -190,6 +191,17 @@ public class Body implements HasPosition {
       retVal.add(parameterLocal(parameterStmts.get(i), i));
     }
     return Collections.unmodifiableCollection(retVal);
+  }
+
+  /**
+   * Returns the values that this body returns: the operands of its return stmts, one per stmt. A
+   * body without them, e.g. of a void method, returns none.
+   */
+  @NonNull
+  public Stream<Immediate> getReturnValues() {
+    return graph.getNodes().stream()
+        .filter(stmt -> stmt instanceof JReturnStmt)
+        .map(stmt -> ((JReturnStmt) stmt).getOp());
   }
 
   /** The LHS of {@code stmt} if it is the \@parameter i-assignment */
