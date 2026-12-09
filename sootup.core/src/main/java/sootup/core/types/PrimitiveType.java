@@ -63,6 +63,38 @@ public abstract class PrimitiveType extends Type {
   @NonNull
   public abstract String getBoxedName();
 
+  /**
+   * Whether a value of this type can be converted to the given type by a widening primitive
+   * conversion, e.g. byte to int or char to long. The identity conversion is not a widening.
+   *
+   * @see <a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-5.html#jls-5.1.2">5.1.2.
+   *     Widening Primitive Conversion</a>
+   * @param target the type to convert to
+   * @return whether the conversion is widening
+   */
+  public boolean isWideningTo(@NonNull PrimitiveType target) {
+    int from = wideningRank(this);
+    int to = wideningRank(target);
+    if (from < 0 || to < 0 || from >= to) {
+      return false;
+    }
+    // char is unsigned: byte and short do not widen to it, and it widens to int and above
+    return !target.getName().equals("char");
+  }
+
+  /** The position in byte, short and char, int, long, float, double; -1 for boolean. */
+  private static int wideningRank(@NonNull PrimitiveType type) {
+    return switch (type.getName()) {
+      case "byte" -> 0;
+      case "short", "char" -> 1;
+      case "int" -> 2;
+      case "long" -> 3;
+      case "float" -> 4;
+      case "double" -> 5;
+      default -> -1;
+    };
+  }
+
   @Override
   @NonNull
   public String toString() {
