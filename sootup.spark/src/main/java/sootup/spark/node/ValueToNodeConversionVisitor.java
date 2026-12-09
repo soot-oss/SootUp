@@ -187,7 +187,10 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseClassConstant(@NonNull ClassConstant constant) {
-    if (sparkOptions.isTypesForInvoke() && constant.isRefType()) {
+    // Class objects are only used to resolve reflective calls, which needs the on-the-fly mode
+    if (sparkOptions.isTypesForInvoke()
+        && sparkOptions.isOnFlyCallGraph()
+        && constant.isRefType()) {
       String descriptor = constant.getValue();
       // the value is a descriptor such as "Lpkg/Foo;": strip "L" and ";", and use dots
       String className = descriptor.substring(1, descriptor.length() - 1).replace('/', '.');

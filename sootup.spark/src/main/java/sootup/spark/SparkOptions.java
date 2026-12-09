@@ -72,7 +72,8 @@ public class SparkOptions {
    * receiver objects' types whose parameters fit the argument array, {@code Class.newInstance}
    * instantiates the classes whose {@code Class} objects reach it, and the {@code Class} objects of
    * class constants, {@code Class.forName} with a constant name and {@code Object.getClass} are
-   * tracked.
+   * tracked. Without {@code onFlyCallGraph}, the call graph is complete before the points-to
+   * analysis runs, so this option has no effect.
    */
   @Builder.Default boolean typesForInvoke = false;
 }

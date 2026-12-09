@@ -11,6 +11,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sootup.callgraph.CallGraph;
 import sootup.core.jimple.Jimple;
+import sootup.core.jimple.common.Local;
+import sootup.core.jimple.common.constant.ClassConstant;
+import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
@@ -182,6 +185,34 @@ public class TypesForInvokeTest {
 
     assertFalse(targets.contains(receiverMethod("java.lang.Object echo(java.lang.Object)")));
     assertFalse(targets.contains(constructor(createdType)));
+  }
+
+  @Test
+  public void classObjectsAreOnlyTrackedOnTheFly() {
+    Local classLocal =
+        SparkTestUtil.view.getMethod(mainSig).get().getBody().getStmts().stream()
+            .filter(
+                stmt ->
+                    stmt instanceof JAssignStmt assign
+                        && assign.getRightOp() instanceof ClassConstant)
+            .map(stmt -> (Local) ((JAssignStmt) stmt).getLeftOp())
+            .findFirst()
+            .orElseThrow();
+    Spark withCallGraph =
+        Spark.builder()
+            .view(SparkTestUtil.view)
+            .entryPoints(Collections.singletonList(mainSig))
+            .sparkOptions(SparkOptions.builder().typesForInvoke(true).build())
+            .build();
+
+    assertEquals(
+        Set.of(SparkTestUtil.idFactory.getClassType("java.lang.Class")),
+        spark(true).getPointsToAnalysis().reachingObjects(classLocal, mainSig).stream()
+            .map(AllocationNode::getType)
+            .collect(Collectors.toSet()));
+    assertTrue(
+        withCallGraph.getPointsToAnalysis().reachingObjects(classLocal, mainSig).isEmpty(),
+        "without onFlyCallGraph, no reflective call uses the Class objects");
   }
 
   @Test

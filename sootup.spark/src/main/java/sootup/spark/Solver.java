@@ -170,6 +170,11 @@ class Solver {
       this.callGraph = initialOnTheFlyCallGraph();
       this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag);
     } else {
+      if (this.sparkOptions.isTypesForInvoke()) {
+        log.warn(
+            "typesForInvoke has no effect without onFlyCallGraph: reflective calls are resolved "
+                + "while the call graph is built");
+      }
       this.callGraph = callGraph != null ? callGraph : chaCallGraph();
       this.incrementalAnalysis = null;
     }
