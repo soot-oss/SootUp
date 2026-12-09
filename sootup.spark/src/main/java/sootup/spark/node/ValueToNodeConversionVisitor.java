@@ -368,12 +368,25 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
   /** Returns a new allocation node of the given type in the containing method. */
   @NonNull
   public AllocationNode allocation(@NonNull Type type) {
-    AllocationNode.AllocationNodeBuilder<?, ?> builder =
-        AllocationNode.builder().type(type).containingMethodSig(containingMethodSig);
-    if (!sparkOptions.isTypesForSites()) {
-      builder.allocationSite(Engine.incrementAndGetAllocCount());
-    }
-    return builder.build();
+    return allocation(sparkOptions, type, containingMethodSig, Engine.incrementAndGetAllocCount());
+  }
+
+  /**
+   * The object of the given type created at the given site. With {@code typesForSites}, all objects
+   * of a type are one object: the site is dropped, and allocation nodes without a site are equal if
+   * their types are. Objects whose site is their identity, such as lambdas, are not created here.
+   */
+  @NonNull
+  public static AllocationNode allocation(
+      @NonNull SparkOptions sparkOptions,
+      @NonNull Type type,
+      @NonNull MethodSignature containingMethodSig,
+      @NonNull Object site) {
+    return AllocationNode.builder()
+        .type(type)
+        .containingMethodSig(containingMethodSig)
+        .allocationSite(sparkOptions.isTypesForSites() ? null : site)
+        .build();
   }
 
   @Override
@@ -499,12 +512,7 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseStringConstant(@NonNull StringConstant constant) {
-    AllocationNode.AllocationNodeBuilder<?, ?> builder =
-        AllocationNode.builder().type(constant.getType()).containingMethodSig(containingMethodSig);
-    if (!sparkOptions.isTypesForSites()) {
-      builder.allocationSite(Engine.incrementAndGetAllocCount());
-    }
-    this.node = builder.build();
+    this.node = allocation(constant.getType());
   }
 
   @Override

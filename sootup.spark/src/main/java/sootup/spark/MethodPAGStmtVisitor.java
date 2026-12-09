@@ -375,7 +375,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
                             .ifPresent(retOpNode -> addPagEdge(retOpNode, node))));
   }
 
-  /** The object {@code fo} creates, one per creation site. */
+  /**
+   * The object {@code fo} creates, one per creation site. Its site is its identity, which {@code
+   * typesForSites} must not drop: all lambdas of an interface have the same type.
+   */
   private LambdaAllocationNode lambdaAllocation(FunctionalObject fo) {
     return LambdaAllocationNode.builder()
         .type(fo.functionalInterface())
