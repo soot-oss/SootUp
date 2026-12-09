@@ -1541,17 +1541,15 @@ public class AsmMethodSource extends JSRInlinerAdapter implements BodySource {
     Type typeHint =
         (valueType instanceof UnknownType) ? AsmUtil.primitiveTypeFromOpcode(op) : valueType;
     Local local = getOrCreateLocal(insn.var, insn, typeHint);
-    AbstractDefinitionStmt as;
-    if (opr.stackLocal == null) {
-      // Can skip creating a new stack local for the operand
-      // and store the value in the local directly.
-      as = Jimple.newAssignStmt(local, opr.value, opr.getPositionInfo());
-      // TODO check that this works correctly with the merging
+    if (opr.stackLocal == null
+        && operandStack.getStack().stream().noneMatch(stackOperand -> stackOperand == opr)) {
+      // Can skip creating a new stack local when the operand has no remaining stack uses.
+      AbstractDefinitionStmt as = Jimple.newAssignStmt(local, opr.value, opr.getPositionInfo());
       opr.stackLocal = local;
       setStmt(opr.insn, as);
     } else if (opr.stackLocal != local) {
-      as = Jimple.newAssignStmt(local, opr.toImmediate(), getStmtPositionInfo());
-      setStmt(insn, as);
+      // Keep a duplicated operand independent from the JVM slot being written.
+      setStmt(insn, Jimple.newAssignStmt(local, opr.toImmediate(), getStmtPositionInfo()));
     }
     // The `local` has just been assigned a new value,
     // but an operand with `value == local` might still be on the stack.
