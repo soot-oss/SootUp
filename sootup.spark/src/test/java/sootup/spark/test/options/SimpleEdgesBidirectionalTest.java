@@ -1,15 +1,20 @@
 package sootup.spark.test.options;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Set;
 import org.graph4j.Graph;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
 import sootup.spark.Engine;
+import sootup.spark.IncrementalPointsToAnalysis;
+import sootup.spark.PAG;
 import sootup.spark.PAGEdge;
 import sootup.spark.SparkOptions;
+import sootup.spark.node.AllocationNode;
 import sootup.spark.node.InstanceFieldRefNode;
 import sootup.spark.node.Node;
 import sootup.spark.test.SparkTestUtil;
@@ -85,5 +90,37 @@ public class SimpleEdgesBidirectionalTest {
     assertTrue(
         SparkTestUtil.containsEdge(delegate, containerL4, containerStack6),
         "Reverse edge l4 -> $stack6 not found");
+  }
+
+  /**
+   * An assignment that arrives when its target already holds all objects of its source unifies
+   * them: the source must receive the objects of the target, too.
+   */
+  @Test
+  public void incrementalAssignmentUnifiesBothVariables() {
+    MethodSignature method =
+        SparkTestUtil.idFactory.getMethodSignature(
+            SparkTestUtil.idFactory.getClassType("Basic"),
+            SparkTestUtil.idFactory.getMainSubSignature());
+    ClassType objectType = SparkTestUtil.idFactory.getClassType("java.lang.Object");
+    AllocationNode first = SparkTestUtil.alloc(objectType, 1L, method);
+    AllocationNode second = SparkTestUtil.alloc(objectType, 2L, method);
+    Node x = SparkTestUtil.var(objectType, "x", method);
+    Node y = SparkTestUtil.var(objectType, "y", method);
+    IncrementalPointsToAnalysis pta =
+        new IncrementalPointsToAnalysis(
+            new PAG(SparkOptions.builder().simpleEdgesBidirectional(true).build()));
+
+    // x = first; y = first; y = second
+    pta.addEdge(first, x);
+    pta.addEdge(first, y);
+    pta.addEdge(second, y);
+    pta.propagate();
+    // y = x: pts(x) is a subset of pts(y), but unified, x also holds second
+    pta.addEdge(x, y);
+    pta.propagate();
+
+    assertEquals(Set.of(first, second), pta.reachingObjects(y));
+    assertEquals(Set.of(first, second), pta.reachingObjects(x));
   }
 }
