@@ -243,7 +243,8 @@ public class LocalSlotIndexTest {
   }
 
   @Test
-  void stackOperandSurvivesStoreBeforeBranchMerge(@TempDir Path directory) throws IOException {
+  void stackOperandSurvivesStoreBeforeBranchMergeAndSlotOverwrite(@TempDir Path directory)
+      throws IOException {
     Files.write(directory.resolve("SlotMerge.class"), slotMergeClass());
     JavaView view =
         new JavaView(
@@ -256,6 +257,7 @@ public class LocalSlotIndexTest {
                 "evaluate",
                 List.of(
                     PrimitiveType.getBoolean(),
+                    view.getIdentifierFactory().getType("java.lang.String"),
                     view.getIdentifierFactory().getType("java.lang.String")))
             .orElseThrow()
             .getBody();
@@ -286,7 +288,7 @@ public class LocalSlotIndexTest {
         writer.visitMethod(
             Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
             "evaluate",
-            "(ZLjava/lang/String;)Z",
+            "(ZLjava/lang/String;Ljava/lang/String;)Z",
             null,
             null);
     Label cacheMiss = new Label();
@@ -301,6 +303,8 @@ public class LocalSlotIndexTest {
     method.visitInsn(Opcodes.DUP);
     method.visitVarInsn(Opcodes.ASTORE, 1);
     method.visitLabel(merged);
+    method.visitVarInsn(Opcodes.ALOAD, 2);
+    method.visitVarInsn(Opcodes.ASTORE, 1);
     method.visitLdcInsn("");
     method.visitMethodInsn(
         Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals", "(Ljava/lang/Object;)Z", false);
