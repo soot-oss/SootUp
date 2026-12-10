@@ -22,17 +22,9 @@ package sootup.spark;
  * #L%
  */
 
-import java.util.List;
-import lombok.Builder;
 import lombok.NonNull;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.implicit.ImplicitCallModel;
-import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
-import sootup.callgraph.reflection.ReflectionModel;
-import sootup.callgraph.scope.CallResolver;
-import sootup.callgraph.scope.VirtualCallResolver;
-import sootup.core.signatures.MethodSignature;
-import sootup.core.views.View;
 
 /**
  * Main access point to SPARK's functionality.
@@ -86,31 +78,13 @@ public class Spark {
   private PointsToAnalysis pta;
   private CallGraph pointsToCallGraph;
 
-  @Builder
-  Spark(
-      @NonNull View view,
-      List<MethodSignature> entryPoints,
-      SparkOptions sparkOptions,
-      CallGraph callGraph,
-      ReflectionModel reflectionModel,
-      DynamicInvokeResolver dynamicInvokeResolver,
-      ImplicitCallModel implicitCallModel,
-      CallResolver callResolver,
-      VirtualCallResolver virtualCallResolver,
-      Boolean seedEntryPointClinits) {
-    this.solver =
-        Solver.builder()
-            .view(view)
-            .entryPoints(entryPoints)
-            .sparkOptions(sparkOptions)
-            .callGraph(callGraph)
-            .reflectionModel(reflectionModel)
-            .dynamicInvokeResolver(dynamicInvokeResolver)
-            .implicitCallModel(implicitCallModel)
-            .callResolver(callResolver)
-            .virtualCallResolver(virtualCallResolver)
-            .seedEntryPointClinits(seedEntryPointClinits)
-            .build();
+  Spark(@NonNull Solver solver) {
+    this.solver = solver;
+  }
+
+  @NonNull
+  public static SparkBuilder builder() {
+    return new SparkBuilder();
   }
 
   /**
