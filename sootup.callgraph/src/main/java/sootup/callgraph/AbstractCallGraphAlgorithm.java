@@ -432,16 +432,16 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
                 if (!currentMethod.hasBody()) {
                   return;
                 }
-                CallFilter calls = callResolver.tryAdvanceMethod(currentMethod);
+                CallFilter callFilter = callResolver.tryAdvanceMethod(currentMethod);
                 // a method whose calls are all excluded is not loaded only to exclude each of them
-                if (calls.resolvesNone()) {
+                if (callFilter.resolvesNone()) {
                   return;
                 }
                 // get all call targets of invocations in the method body
-                resolveAllCallsFromSourceMethod(currentMethod, calls, cg, frontier);
+                resolveAllCallsFromSourceMethod(currentMethod, callFilter, cg, frontier);
 
                 // get all call targets of implicit edges in the method body
-                resolveAllImplicitCallsFromSourceMethod(currentMethod, calls, cg, frontier);
+                resolveAllImplicitCallsFromSourceMethod(currentMethod, callFilter, cg, frontier);
               });
 
       // set method as processed
@@ -565,13 +565,13 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    *
    * @param sourceMethod this signature is used to access the statements contained method body of
    *     the specified method
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @param cg the call graph that will receive the found calls
    * @param frontier the work-list state that will be updated with found target methods
    */
   protected void resolveAllCallsFromSourceMethod(
       @NonNull SootMethod sourceMethod,
-      @NonNull CallFilter calls,
+      @NonNull CallFilter callFilter,
       @NonNull MutableCallGraph cg,
       @NonNull Frontier frontier) {
     Body body = getBody(sourceMethod);
@@ -584,7 +584,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
         .map(Stmt::asInvokableStmt)
         .forEach(
             stmt -> {
-              if (!calls.resolves(stmt)) {
+              if (!callFilter.resolves(stmt)) {
                 return;
               }
               resolveCall(sourceMethod, stmt)
@@ -686,13 +686,13 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * to the call statements that cause them.
    *
    * @param sourceMethod the inspected source method
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @param cg implicit calls will be added to the call graph
    * @param frontier new target methods will be added to the work list
    */
   protected void implicitCalls(
       @NonNull SootMethod sourceMethod,
-      @NonNull CallFilter calls,
+      @NonNull CallFilter callFilter,
       @NonNull MutableCallGraph cg,
       @NonNull Frontier frontier) {
     Body body = getBody(sourceMethod);
@@ -701,7 +701,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
         continue;
       }
       InvokableStmt invokableStmt = stmt.asInvokableStmt();
-      if (!calls.resolves(invokableStmt)) {
+      if (!callFilter.resolves(invokableStmt)) {
         continue;
       }
       implicitCallsAt(
@@ -883,18 +883,18 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * Resolves all implicit calls caused by the given source method.
    *
    * @param sourceMethod the inspected source method
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @param cg the mutable call graph where new calls will be added
    * @param frontier the work-list state in which the new target methods will be added
    */
   protected void resolveAllImplicitCallsFromSourceMethod(
       @NonNull SootMethod sourceMethod,
-      @NonNull CallFilter calls,
+      @NonNull CallFilter callFilter,
       @NonNull MutableCallGraph cg,
       @NonNull Frontier frontier) {
-    implicitCalls(sourceMethod, calls, cg, frontier);
+    implicitCalls(sourceMethod, callFilter, cg, frontier);
     ArrayListMultimap<ClassType, Call> potentialStaticInitializerCalls =
-        resolveAllStaticInitializerCalls(sourceMethod, calls);
+        resolveAllStaticInitializerCalls(sourceMethod, callFilter);
     Stream<Call> staticInitializerCalls =
         postProcessingStaticInitializerCalls(potentialStaticInitializerCalls);
     addStaticInitializerCalls(staticInitializerCalls, cg, frontier);
@@ -905,12 +905,12 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * StaticInitializerCalls#of}.
    *
    * @param sourceMethod the inspected source method
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @return a multimap containing the resolved potential static initializer calls
    */
   protected ArrayListMultimap<ClassType, Call> resolveAllStaticInitializerCalls(
-      @NonNull SootMethod sourceMethod, @NonNull CallFilter calls) {
-    return staticInitializerCalls.of(sourceMethod, getBody(sourceMethod), calls);
+      @NonNull SootMethod sourceMethod, @NonNull CallFilter callFilter) {
+    return staticInitializerCalls.of(sourceMethod, getBody(sourceMethod), callFilter);
   }
 
   /**

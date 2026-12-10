@@ -102,12 +102,12 @@ public final class StaticInitializerCalls {
    *
    * @param sourceMethod the inspected source method
    * @param body the body of the source method as the analysis sees it
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @return a multimap containing the resolved potential static initializer calls
    */
   @NonNull
   public ArrayListMultimap<ClassType, Call> of(
-      @NonNull SootMethod sourceMethod, @NonNull Body body, @NonNull CallFilter calls) {
+      @NonNull SootMethod sourceMethod, @NonNull Body body, @NonNull CallFilter callFilter) {
     IdentifierFactory id = view.getIdentifierFactory();
     MethodSignature sourceMethodSignature = sourceMethod.getSignature();
     MethodSubSignature sourceMethodSubSignature = sourceMethodSignature.getSubSignature();
@@ -164,7 +164,7 @@ public final class StaticInitializerCalls {
                       && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                     potentialClinitCalls.putAll(
                         findStaticInitializerCalls(
-                            sourceMethod, body, calls, targetClass, invokableStmt, table));
+                            sourceMethod, body, callFilter, targetClass, invokableStmt, table));
                   }
                 }
                 // static method
@@ -182,7 +182,12 @@ public final class StaticInitializerCalls {
                           && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                         potentialClinitCalls.putAll(
                             findStaticInitializerCalls(
-                                sourceMethod, body, calls, newTargetClass, invokableStmt, table));
+                                sourceMethod,
+                                body,
+                                callFilter,
+                                newTargetClass,
+                                invokableStmt,
+                                table));
                       }
                     }
                   }
@@ -202,7 +207,12 @@ public final class StaticInitializerCalls {
                           && id.isStaticInitializerSubSignature(sourceMethodSubSignature))) {
                         potentialClinitCalls.putAll(
                             findStaticInitializerCalls(
-                                sourceMethod, body, calls, newTargetClass, invokableStmt, table));
+                                sourceMethod,
+                                body,
+                                callFilter,
+                                newTargetClass,
+                                invokableStmt,
+                                table));
                       }
                     }
                   }
@@ -220,7 +230,7 @@ public final class StaticInitializerCalls {
    *
    * @param sourceMethod the source method causing the static initializer call
    * @param body the body of the source method
-   * @param calls the statements whose calls are resolved
+   * @param callFilter the statements whose calls are resolved
    * @param targetClass the class that is statically initialized
    * @param invokableStmt the statement causing the call
    * @param clinitCallTable a table tracking initialized classes per block. Rows represent class
@@ -231,13 +241,13 @@ public final class StaticInitializerCalls {
   private ArrayListMultimap<ClassType, Call> findStaticInitializerCalls(
       SootMethod sourceMethod,
       Body body,
-      CallFilter calls,
+      CallFilter callFilter,
       ClassType targetClass,
       InvokableStmt invokableStmt,
       Table<ClassType, BasicBlock<?>, Boolean> clinitCallTable) {
 
     ArrayListMultimap<ClassType, Call> potentialClinitCalls = ArrayListMultimap.create();
-    if (!calls.resolves(invokableStmt)) {
+    if (!callFilter.resolves(invokableStmt)) {
       return potentialClinitCalls;
     }
 
