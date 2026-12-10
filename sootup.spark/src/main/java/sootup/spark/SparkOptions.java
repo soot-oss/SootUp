@@ -76,4 +76,12 @@ public class SparkOptions {
    * analysis runs, so this option has no effect.
    */
   @Builder.Default boolean typesForInvoke = false;
+
+  /**
+   * Keeps all objects in the points-to sets instead of only those that a local, cast or static
+   * field of its declared type can hold, or an element of an array of that element type, like
+   * Soot's {@code ignore-types}. Filtering by type, the default, gives smaller and more precise
+   * sets; ignoring types keeps e.g. the objects that a cast rejects.
+   */
+  @Builder.Default boolean ignoreTypes = false;
 }
