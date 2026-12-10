@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sootup.core.jimple.Jimple;
 import sootup.core.jimple.common.Local;
+import sootup.core.jimple.common.constant.StringConstant;
+import sootup.core.jimple.common.expr.JNewExpr;
 import sootup.core.jimple.common.ref.JInstanceFieldRef;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
@@ -123,6 +125,28 @@ public class PointsToAnalysisTest {
 
     AllocationNode newField = SparkTestUtil.alloc(fieldType, 1L, mainSig);
     assertEquals(Collections.singleton(newField), pta.reachingObjects(stack6FieldRef, mainSig));
+  }
+
+  @Test
+  public void allocationsReachNoObjects() {
+    ClassType classSig = SparkTestUtil.idFactory.getClassType("Basic");
+    MethodSignature mainSig =
+        SparkTestUtil.idFactory.getMethodSignature(
+            classSig, SparkTestUtil.idFactory.getMainSubSignature());
+    PointsToAnalysis pta = SparkTestUtil.solveMainWithSpark(mainSig).getPointsToAnalysis();
+    ClassType fieldType = SparkTestUtil.idFactory.getClassType("Basic$Field");
+
+    // new Field() occurs once in main, but the expression does not say which site it is
+    assertTrue(pta.reachingObjects(new JNewExpr(fieldType), mainSig).isEmpty());
+    assertTrue(pta.reachingObjects(new StringConstant("s", stringType()), mainSig).isEmpty());
+    // the local it is assigned to does
+    assertEquals(
+        Collections.singleton(SparkTestUtil.alloc(fieldType, 1L, mainSig)),
+        pta.reachingObjects(Jimple.newLocal("$stack5", fieldType), mainSig));
+  }
+
+  private static ClassType stringType() {
+    return SparkTestUtil.idFactory.getClassType("java.lang.String");
   }
 
   @Test
