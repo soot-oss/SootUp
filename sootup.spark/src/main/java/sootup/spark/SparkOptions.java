@@ -67,6 +67,17 @@ public class SparkOptions {
   @Builder.Default boolean simplifySccs = false;
 
   /**
+   * In on-the-fly mode: resolve reflective calls with the objects that reach them, like Soot's
+   * {@code types-for-invoke}. {@code Method.invoke} calls the public instance methods of the
+   * receiver objects' types whose parameters fit the argument array, {@code Class.newInstance}
+   * instantiates the classes whose {@code Class} objects reach it, and the {@code Class} objects of
+   * class constants, {@code Class.forName} with a constant name and {@code Object.getClass} are
+   * tracked. Without {@code onFlyCallGraph}, the call graph is complete before the points-to
+   * analysis runs, so this option has no effect.
+   */
+  @Builder.Default boolean typesForInvoke = false;
+
+  /**
    * Keeps all objects in the points-to sets instead of only those that a local, cast or static
    * field of its declared type can hold, or an element of an array of that element type, like
    * Soot's {@code ignore-types}. Filtering by type, the default, gives smaller and more precise

@@ -55,7 +55,6 @@ import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
-import sootup.core.jimple.common.stmt.JReturnStmt;
 import sootup.core.jimple.visitor.AbstractStmtVisitor;
 import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
@@ -313,13 +312,12 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
         .ifPresent(
             lhsNode ->
-                body(sootMethod).getStmts().stream()
-                    .filter(s -> s instanceof JReturnStmt)
-                    .map(s -> (JReturnStmt) s)
+                body(sootMethod)
+                    .getReturnValues()
                     .forEach(
-                        returnStmt ->
+                        returned ->
                             nodeFactory
-                                .createNode(returnStmt.getOp(), targetMethodSig)
+                                .createNode(returned, targetMethodSig)
                                 .ifPresent(retOpNode -> addPagEdge(retOpNode, lhsNode))));
   }
 
@@ -365,17 +363,19 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
     lhsNode.ifPresent(
         node ->
-            targetBody.getStmts().stream()
-                .filter(s -> s instanceof JReturnStmt)
-                .map(s -> (JReturnStmt) s)
+            targetBody
+                .getReturnValues()
                 .forEach(
-                    returnStmt ->
+                    returned ->
                         nodeFactory
-                            .createNode(returnStmt.getOp(), targetMethodSig)
+                            .createNode(returned, targetMethodSig)
                             .ifPresent(retOpNode -> addPagEdge(retOpNode, node))));
   }
 
-  /** The object {@code fo} creates, one per creation site. */
+  /**
+   * The object {@code fo} creates, one per creation site. Its site is its identity, which {@code
+   * typesForSites} must not drop: all lambdas of an interface have the same type.
+   */
   private LambdaAllocationNode lambdaAllocation(FunctionalObject fo) {
     return LambdaAllocationNode.builder()
         .type(fo.functionalInterface())

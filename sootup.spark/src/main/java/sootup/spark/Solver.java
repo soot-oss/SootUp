@@ -34,10 +34,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.AccessLevel;
-import lombok.Builder;
 import lombok.Getter;
+import lombok.NonNull;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
 import sootup.callgraph.GraphBasedCallGraph;
@@ -52,7 +53,6 @@ import sootup.callgraph.invokedynamic.FunctionalObject;
 import sootup.callgraph.reflection.ReflectionModel;
 import sootup.callgraph.scope.CallFilter;
 import sootup.callgraph.scope.CallResolver;
-import sootup.callgraph.scope.DefaultCallResolver;
 import sootup.callgraph.scope.VirtualCallResolver;
 import sootup.core.jimple.basic.EquivKey;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
@@ -129,34 +129,33 @@ class Solver {
   /** Non-null only when {@link SparkOptions#isOnFlyCallGraph()} is set. */
   private IncrementalPointsToAnalysis incrementalAnalysis;
 
-  @Builder
+  /**
+   * The defaults of the parameters are those of {@link SparkBuilder}.
+   *
+   * @param callGraph the call graph to build the PAG on, or null to build it: on the fly or by CHA
+   */
   Solver(
-      View view,
-      List<MethodSignature> entryPoints,
-      SparkOptions sparkOptions,
-      CallGraph callGraph,
-      ReflectionModel reflectionModel,
-      DynamicInvokeResolver dynamicInvokeResolver,
-      ImplicitCallModel implicitCallModel,
-      CallResolver callResolver,
-      VirtualCallResolver virtualCallResolver,
-      Boolean seedEntryPointClinits) {
+      @NonNull View view,
+      @NonNull List<MethodSignature> entryPoints,
+      @NonNull SparkOptions sparkOptions,
+      @Nullable CallGraph callGraph,
+      @NonNull ReflectionModel reflectionModel,
+      @NonNull DynamicInvokeResolver dynamicInvokeResolver,
+      @NonNull ImplicitCallModel implicitCallModel,
+      @NonNull CallResolver callResolver,
+      @NonNull VirtualCallResolver virtualCallResolver,
+      boolean seedEntryPointClinits) {
     this.view = view;
     this.methodLookup = new MethodLookup(view);
-    this.callResolver = callResolver != null ? callResolver : new DefaultCallResolver(view);
-    this.virtualCallResolver =
-        virtualCallResolver != null ? virtualCallResolver : VirtualCallResolver.all();
-    this.seedEntryPointClinits = seedEntryPointClinits == null || seedEntryPointClinits;
+    this.callResolver = callResolver;
+    this.virtualCallResolver = virtualCallResolver;
+    this.seedEntryPointClinits = seedEntryPointClinits;
     this.staticInitializerCalls = new StaticInitializerCalls(view, this.virtualCallResolver);
-    this.reflectionModel = reflectionModel != null ? reflectionModel : ReflectionModel.none();
-    this.dynamicInvokeResolver =
-        dynamicInvokeResolver != null
-            ? dynamicInvokeResolver
-            : DynamicInvokeResolver.bootstrapMethodHandles();
-    this.implicitCallModel =
-        implicitCallModel != null ? implicitCallModel : ImplicitCallModel.threadStart();
+    this.reflectionModel = reflectionModel;
+    this.dynamicInvokeResolver = dynamicInvokeResolver;
+    this.implicitCallModel = implicitCallModel;
     this.entryPoints = entryPoints;
-    this.sparkOptions = sparkOptions != null ? sparkOptions : SparkOptions.defaultOptions();
+    this.sparkOptions = sparkOptions;
     this.pag = new PAG(this.sparkOptions);
     this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
     this.implicitCallContext =
@@ -177,6 +176,11 @@ class Solver {
       this.callGraph = initialOnTheFlyCallGraph();
       this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
     } else {
+      if (this.sparkOptions.isTypesForInvoke()) {
+        log.warn(
+            "typesForInvoke has no effect without onFlyCallGraph: reflective calls are resolved "
+                + "while the call graph is built");
+      }
       this.callGraph = callGraph != null ? callGraph : chaCallGraph();
       this.incrementalAnalysis = null;
     }
@@ -213,7 +217,7 @@ class Solver {
   }
 
   private static void requireEntryPoints(List<MethodSignature> entryPoints) {
-    if (entryPoints == null || entryPoints.isEmpty()) {
+    if (entryPoints.isEmpty()) {
       throw new IllegalArgumentException(
           "entryPoints is required unless a pre-built callGraph is supplied");
     }
@@ -346,6 +350,17 @@ class Solver {
     List<MethodPAGStmtVisitor.PendingVirtualCall> pending = new ArrayList<>();
     Set<ResolvedVirtualCall> resolved = new HashSet<>();
     Map<MethodSignature, Body> bodies = new HashMap<>();
+    ReflectiveCalls reflectiveCalls =
+        sparkOptions.isTypesForInvoke()
+            ? new ReflectiveCalls(
+                view,
+                nodeFactory,
+                incrementalAnalysis,
+                methodLookup,
+                cg,
+                worklist,
+                staticInitializerCalls::staticInitializersOf)
+            : null;
 
     boolean changed = true;
     while (changed) {
@@ -385,6 +400,9 @@ class Solver {
               implicitCallSitesWithoutTargets.add(new CallSite(sig, call));
             }
           }
+        }
+        if (reflectiveCalls != null) {
+          reflectiveCalls.collect(sig, body);
         }
         changed = true;
       }
@@ -430,7 +448,12 @@ class Solver {
         }
       }
 
-      // 4. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
+      // 4. Resolve reflective calls against current points-to results.
+      if (reflectiveCalls != null && reflectiveCalls.resolve()) {
+        changed = true;
+      }
+
+      // 5. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
       for (CallSite site : newTargets) {
         if (addImplicitCalls(
             site.source(), bodies.get(site.source()), site.stmt(), pending, implicitCallContext)) {
@@ -438,7 +461,7 @@ class Solver {
         }
       }
 
-      // 5. At a fixpoint, calls still without targets have receivers that no analyzed code
+      // 6. At a fixpoint, calls still without targets have receivers that no analyzed code
       // creates, e.g. an executor from a library factory: ask with unknown targets once.
       if (!changed) {
         changed = implicitCallsWithoutTargets(bodies, pending);

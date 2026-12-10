@@ -48,35 +48,55 @@ public class PAG {
     this.options = options;
   }
 
-  public void addEdge(Node source, Node target) {
+  /**
+   * Adds the edge from {@code source} to {@code target}, labeled by the kinds of its nodes.
+   *
+   * @return whether the edge is new: false if the PAG already has it, it connects a node to itself,
+   *     or it connects nodes no edge can connect
+   */
+  public boolean addEdge(Node source, Node target) {
     // a static field behaves like a global variable: writes and reads are assignments
     if (source instanceof StaticFieldRefNode && target instanceof VariableNode) {
-      addEdge(source, target, PAGEdge.assignment());
+      return addEdge(source, target, PAGEdge.assignment());
     } else if (source instanceof VariableNode && target instanceof StaticFieldRefNode) {
-      addEdge(source, target, PAGEdge.assignment());
+      return addEdge(source, target, PAGEdge.assignment());
     } else if (source instanceof VariableNode) {
       if (target instanceof VariableNode) {
-        addEdge(source, target, PAGEdge.assignment());
+        return addEdge(source, target, PAGEdge.assignment());
       } else if (target instanceof InstanceFieldRefNode) {
-        addEdge(source, target, PAGEdge.store());
+        return addEdge(source, target, PAGEdge.store());
       }
+      return false;
     } else if (source instanceof InstanceFieldRefNode) {
-      addEdge(source, target, PAGEdge.load());
+      return addEdge(source, target, PAGEdge.load());
     } else if (source instanceof AllocationNode) {
-      addEdge(source, target, PAGEdge.allocation());
+      return addEdge(source, target, PAGEdge.allocation());
     } else {
       log.error("Invalid edge type for source: {} -> target: {}", source, target);
+      return false;
     }
   }
 
-  private void addEdge(Node source, Node target, PAGEdge edge) {
+  /**
+   * With {@code simpleEdgesBidirectional}, the reverse edge is added along with the edge, so the
+   * edge alone tells whether the pair is new.
+   */
+  private boolean addEdge(Node source, Node target, PAGEdge edge) {
+    if (source.equals(target)) {
+      // e.g. a = a, which changes no points-to set; the digraph has no self-loops
+      return false;
+    }
     int sIdx = delegate.findVertex(source);
     if (sIdx == -1) sIdx = delegate.addLabeledVertex(source);
     int tIdx = delegate.findVertex(target);
     if (tIdx == -1) tIdx = delegate.addLabeledVertex(target);
-    if (!delegate.containsEdge(sIdx, tIdx)) delegate.addLabeledEdge(sIdx, tIdx, edge);
+    if (delegate.containsEdge(sIdx, tIdx)) {
+      return false;
+    }
+    delegate.addLabeledEdge(sIdx, tIdx, edge);
     if (options.isSimpleEdgesBidirectional() && !delegate.containsEdge(tIdx, sIdx)) {
       delegate.addLabeledEdge(tIdx, sIdx, edge);
     }
+    return true;
   }
 }

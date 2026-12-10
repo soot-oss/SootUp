@@ -106,6 +106,16 @@ public class NodeFactory {
   }
 
   /**
+   * The object of the given type created at the given site, see {@link
+   * ValueToNodeConversionVisitor#allocation(SparkOptions, Type, MethodSignature, Object)}.
+   */
+  @NonNull
+  public AllocationNode allocation(
+      @NonNull Type type, @NonNull MethodSignature containingMethodSig, @NonNull Object site) {
+    return ValueToNodeConversionVisitor.allocation(sparkOptions, type, containingMethodSig, site);
+  }
+
+  /**
    * Returns the edges that model the inner arrays of {@code target = new T[n1][n2]...}: like Soot,
    * each dimension below the outermost one gets an allocation, which is stored into the elements of
    * the enclosing array, also for dimensions without a given size.
