@@ -194,8 +194,8 @@ public class Body implements HasPosition {
   }
 
   /**
-   * Returns the values that this body returns: the operands of its return stmts, one per stmt. A
-   * body without them, e.g. of a void method, returns none.
+   * Returns the values that this body returns: the operands of its return stmts, one per stmt. The
+   * return void stmts of a void method return no value, so its body returns none.
    */
   @NonNull
   public Stream<Immediate> getReturnValues() {
