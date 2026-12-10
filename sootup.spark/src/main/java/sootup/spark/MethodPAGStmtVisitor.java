@@ -134,7 +134,8 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
               .forEach(edge -> addPagEdge(edge.getKey(), edge.getValue()));
         }
       } else {
-        log.warn("Missing nodes for left: {} <- right: {}", left, right);
+        // expected for values that hold no objects, e.g. primitives, null or instanceof
+        log.debug("Missing nodes for left: {} <- right: {}", left, right);
       }
     }
   }
