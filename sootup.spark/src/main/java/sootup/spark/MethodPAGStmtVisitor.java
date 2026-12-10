@@ -357,11 +357,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     val lhsNode = lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature));
     if (fo.isConstructorReference()) {
       AllocationNode created =
-          AllocationNode.builder()
-              .type(targetMethodSig.getDeclClassType())
-              .containingMethodSig(methodSignature)
-              .allocationSite(stmt)
-              .build();
+          nodeFactory.allocation(targetMethodSig.getDeclClassType(), methodSignature, stmt);
       lhsNode.ifPresent(node -> addPagEdge(created, node));
       parameterLocal(targetBody, DynamicInvokeTarget.RECEIVER)
           .flatMap(local -> nodeFactory.createNode(local, targetMethodSig))
