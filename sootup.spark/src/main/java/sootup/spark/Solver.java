@@ -83,6 +83,10 @@ class Solver {
   private PAG pag;
   private List<MethodSignature> entryPoints;
   private SparkOptions sparkOptions;
+
+  /** Keeps out of the points-to sets the objects that a node's declared type cannot hold */
+  private TypeFilter typeFilter;
+
   private ReflectionModel reflectionModel;
   private DynamicInvokeResolver dynamicInvokeResolver;
   private ImplicitCallModel implicitCallModel;
@@ -152,6 +156,7 @@ class Solver {
     this.entryPoints = entryPoints;
     this.sparkOptions = sparkOptions != null ? sparkOptions : SparkOptions.defaultOptions();
     this.pag = new PAG(this.sparkOptions);
+    this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
     this.implicitCallContext =
         ImplicitCallContext.of(
             methodLookup,
@@ -168,7 +173,7 @@ class Solver {
                 + "since OTF mode grows its own call graph incrementally from the entry points");
       }
       this.callGraph = initialOnTheFlyCallGraph();
-      this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag);
+      this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
     } else {
       if (this.sparkOptions.isTypesForInvoke()) {
         log.warn(
