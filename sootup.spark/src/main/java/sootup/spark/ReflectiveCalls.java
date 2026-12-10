@@ -232,7 +232,7 @@ class ReflectiveCalls {
       return false;
     }
     boolean changed = false;
-    for (AllocationNode object : Set.copyOf(pta.reachingObjects(receiver.get()))) {
+    for (AllocationNode object : pta.reachingObjects(receiver.get())) {
       if (object.getType() instanceof ClassType type) {
         changed |=
             pta.addEdge(
@@ -249,7 +249,7 @@ class ReflectiveCalls {
       return false;
     }
     boolean changed = false;
-    for (AllocationNode classObject : Set.copyOf(pta.reachingObjects(receiver.get()))) {
+    for (AllocationNode classObject : pta.reachingObjects(receiver.get())) {
       Optional<ClassType> represented = ValueToNodeConversionVisitor.representedClass(classObject);
       if (represented.isEmpty()) {
         continue;
@@ -295,12 +295,9 @@ class ReflectiveCalls {
     if (arguments instanceof Local) {
       Optional<Node> argumentsNode = nodeFactory.createNode(arguments, site.method());
       if (argumentsNode.isPresent()) {
-        Map<IncrementalPointsToAnalysis.HeapKey, Set<AllocationNode>> heap = pta.getHeap();
-        for (AllocationNode array : Set.copyOf(pta.reachingObjects(argumentsNode.get()))) {
-          Set<AllocationNode> elements =
-              heap.get(new IncrementalPointsToAnalysis.HeapKey(array, arrayElementField));
-          if (elements != null) {
-            elements.forEach(element -> argumentTypes.add(element.getType()));
+        for (AllocationNode array : pta.reachingObjects(argumentsNode.get())) {
+          for (AllocationNode element : pta.reachingObjectsOfField(array, arrayElementField)) {
+            argumentTypes.add(element.getType());
           }
         }
       }
@@ -314,7 +311,7 @@ class ReflectiveCalls {
 
     boolean changed = false;
     Set<ClassType> receiverTypes = new LinkedHashSet<>();
-    for (AllocationNode object : Set.copyOf(pta.reachingObjects(receiver.get()))) {
+    for (AllocationNode object : pta.reachingObjects(receiver.get())) {
       if (object.getType() instanceof ClassType type) {
         receiverTypes.add(type);
       }
