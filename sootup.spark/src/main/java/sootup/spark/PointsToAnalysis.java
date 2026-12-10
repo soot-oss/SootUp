@@ -79,6 +79,9 @@ public class PointsToAnalysis {
   private final Map<Node, Set<AllocationNode>> pointsTo = new HashMap<>();
   private final Map<HeapKey, Set<AllocationNode>> heap = new HashMap<>();
 
+  /** Keeps out of the points-to sets the objects that a node's declared type cannot hold */
+  private final TypeFilter typeFilter;
+
   /**
    * With {@code SparkOptions#isSimplifySccs()}, the node that stands for each other node of its
    * strongly connected component of assignment edges. A node that is not a key stands for itself.
@@ -87,6 +90,7 @@ public class PointsToAnalysis {
 
   private PointsToAnalysis(Solver solver) {
     this.solver = solver;
+    this.typeFilter = solver.getTypeFilter();
     this.nodeFactory = new NodeFactory(solver.getSparkOptions(), solver.getView());
   }
 
@@ -308,9 +312,9 @@ public class PointsToAnalysis {
   /**
    * Lets one node stand for each strongly connected component of assignment edges, like Soot's
    * {@code SCCCollapser}: the nodes of such a cycle always get the same points-to set, so it is
-   * propagated once instead of around the cycle. Soot merges only nodes of the same type, unless
-   * {@code ignore-types-for-sccs} is set, because it filters points-to sets by the declared type of
-   * each node; this propagation does not filter them, so collapsing does not change any result.
+   * propagated once instead of around the cycle. When points-to sets are filtered by type, only
+   * cycles of nodes of the same type are collapsed, as in Soot, so collapsing does not change any
+   * result.
    */
   private void collapseAssignmentCycles(Digraph<Node, PAGEdge> g) {
     Map<Integer, List<Integer>> successors = new HashMap<>();
@@ -318,7 +322,12 @@ public class PointsToAnalysis {
     while (it.hasNext()) {
       Edge<PAGEdge> edge = it.next();
       if (edge.label().getEdgeType() == PAGEdge.EdgeType.ASSIGNMENT
-          && edge.source() != edge.target()) {
+          && edge.source() != edge.target()
+          // filtered sets are equal along a cycle only for nodes of the same type, as in Soot
+          && (!typeFilter.isEnabled()
+              || g.getVertexLabel(edge.source())
+                  .getType()
+                  .equals(g.getVertexLabel(edge.target()).getType()))) {
         successors.computeIfAbsent(edge.source(), v -> new ArrayList<>()).add(edge.target());
       }
     }
@@ -395,18 +404,24 @@ public class PointsToAnalysis {
   }
 
   private boolean addPts(Node n, AllocationNode a) {
+    if (!typeFilter.canHold(n.getType(), a.getType())) return false;
     return pointsTo.computeIfAbsent(representative(n), k -> new LinkedHashSet<>()).add(a);
   }
 
   private boolean unionInto(Node n, Set<AllocationNode> incoming) {
-    if (incoming.isEmpty()) return false;
-    return pointsTo.computeIfAbsent(representative(n), k -> new LinkedHashSet<>()).addAll(incoming);
+    // with a type filter, the nodes that one stands for have its type
+    Set<AllocationNode> canBeHeld = typeFilter.filter(n.getType(), incoming);
+    if (canBeHeld.isEmpty()) return false;
+    return pointsTo
+        .computeIfAbsent(representative(n), k -> new LinkedHashSet<>())
+        .addAll(canBeHeld);
   }
 
   private boolean unionIntoHeap(
       AllocationNode obj, FieldSignature f, Set<AllocationNode> incoming) {
-    if (incoming.isEmpty()) return false;
-    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(incoming);
+    Set<AllocationNode> canBeHeld = typeFilter.filterArrayElements(obj, f, incoming);
+    if (canBeHeld.isEmpty()) return false;
+    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(canBeHeld);
   }
 
   private record HeapKey(AllocationNode obj, FieldSignature field) {
