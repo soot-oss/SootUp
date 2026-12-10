@@ -61,8 +61,16 @@ public class IncrementalPointsToAnalysis {
   private final Deque<HeapKey> dirtyHeap = new ArrayDeque<>();
   private final Set<HeapKey> dirtyHeapSet = new HashSet<>();
 
+  /** Keeps out of the points-to sets the objects that a node's declared type cannot hold */
+  private final TypeFilter typeFilter;
+
   public IncrementalPointsToAnalysis(@NonNull PAG pag) {
+    this(pag, TypeFilter.NONE);
+  }
+
+  IncrementalPointsToAnalysis(@NonNull PAG pag, @NonNull TypeFilter typeFilter) {
     this.pag = pag;
+    this.typeFilter = typeFilter;
   }
 
   public PAG getPag() {
@@ -103,7 +111,7 @@ public class IncrementalPointsToAnalysis {
           Node tgt = graph.getVertexLabel(tgtIdx);
           switch (e.getEdgeType()) {
             case ASSIGNMENT -> {
-              if (unionInto(pointsTo, tgt, nPts)) enqueue(tgt);
+              if (unionInto(tgt, nPts)) enqueue(tgt);
             }
             case STORE -> {
               if (tgt instanceof InstanceFieldRefNode ifr) {
@@ -159,7 +167,7 @@ public class IncrementalPointsToAnalysis {
               PAGEdge le = outIt.getEdgeLabel();
               if (le.getEdgeType() == PAGEdge.EdgeType.LOAD) {
                 Node tgt = graph.getVertexLabel(tgtIdx);
-                if (unionInto(pointsTo, tgt, stored)) enqueue(tgt);
+                if (unionInto(tgt, stored)) enqueue(tgt);
               }
             }
           }
@@ -189,7 +197,7 @@ public class IncrementalPointsToAnalysis {
         if (src instanceof AllocationNode a && addPts(tgt, a)) enqueue(tgt);
       }
       case ASSIGNMENT -> {
-        if (unionInto(pointsTo, tgt, ptsOf(src))) enqueue(tgt);
+        if (unionInto(tgt, ptsOf(src))) enqueue(tgt);
       }
       case STORE -> {
         if (tgt instanceof InstanceFieldRefNode ifr) applyStore(src, ifr);
@@ -214,7 +222,7 @@ public class IncrementalPointsToAnalysis {
     // throw ConcurrentModificationException.
     for (AllocationNode o : new ArrayList<>(ptsOf(ifr.getBase()))) {
       Set<AllocationNode> stored = heap.get(new HeapKey(o, ifr.getField()));
-      if (stored != null && unionInto(pointsTo, tgt, stored)) enqueue(tgt);
+      if (stored != null && unionInto(tgt, stored)) enqueue(tgt);
     }
   }
 
@@ -239,19 +247,21 @@ public class IncrementalPointsToAnalysis {
   }
 
   private boolean addPts(Node n, AllocationNode a) {
+    if (!typeFilter.canHold(n.getType(), a.getType())) return false;
     return pointsTo.computeIfAbsent(n, k -> new LinkedHashSet<>()).add(a);
   }
 
-  private static boolean unionInto(
-      Map<Node, Set<AllocationNode>> map, Node n, Set<AllocationNode> incoming) {
-    if (incoming.isEmpty()) return false;
-    return map.computeIfAbsent(n, k -> new LinkedHashSet<>()).addAll(incoming);
+  private boolean unionInto(Node n, Set<AllocationNode> incoming) {
+    Set<AllocationNode> canBeHeld = typeFilter.filter(n.getType(), incoming);
+    if (canBeHeld.isEmpty()) return false;
+    return pointsTo.computeIfAbsent(n, k -> new LinkedHashSet<>()).addAll(canBeHeld);
   }
 
   private boolean unionIntoHeap(
       AllocationNode obj, FieldSignature f, Set<AllocationNode> incoming) {
-    if (incoming.isEmpty()) return false;
-    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(incoming);
+    Set<AllocationNode> canBeHeld = typeFilter.filterArrayElements(obj, f, incoming);
+    if (canBeHeld.isEmpty()) return false;
+    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(canBeHeld);
   }
 
   public record HeapKey(AllocationNode obj, FieldSignature field) {
