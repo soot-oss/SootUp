@@ -30,6 +30,7 @@ import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
 import sootup.callgraph.reflection.ReflectionModel;
 import sootup.callgraph.scope.CallResolver;
+import sootup.callgraph.scope.VirtualCallResolver;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.views.View;
 
@@ -56,10 +57,11 @@ import sootup.core.views.View;
  * on, since OTF mode grows its own call graph incrementally from the entry points instead of
  * consuming one.
  *
- * <p>Spark has no {@code <clinit>}-handling knob of its own; this is also the way to control it in
- * the non-OTF path. Pre-build the graph with {@code ClassHierarchyAnalysisAlgorithm}'s {@code
- * seedEntryPointClinits}/{@code sootup.callgraph.scope.VirtualCallResolver} constructor and pass it
- * via {@code callGraph(...)} instead of letting Spark run CHA with its defaults.
+ * <p>{@code virtualCallResolver(...)} (default {@code VirtualCallResolver.all()}) and {@code
+ * seedEntryPointClinits(...)} (default {@code true}) decide the calls to static initializers
+ * ({@code <clinit>}) as in the call graph algorithms: in OTF mode, those that reachable statements
+ * trigger and those of the entry points' classes; otherwise, those of the CHA call graph that Spark
+ * builds. A pre-built {@code callGraph} brings its own.
  *
  * <p>{@code reflectionModel(...)} (default {@code ReflectionModel.none()}) makes reflective calls
  * explicit in every body Spark reads. {@code dynamicInvokeResolver(...)} (default {@code
@@ -93,7 +95,9 @@ public class Spark {
       ReflectionModel reflectionModel,
       DynamicInvokeResolver dynamicInvokeResolver,
       ImplicitCallModel implicitCallModel,
-      CallResolver callResolver) {
+      CallResolver callResolver,
+      VirtualCallResolver virtualCallResolver,
+      Boolean seedEntryPointClinits) {
     this.solver =
         Solver.builder()
             .view(view)
@@ -104,6 +108,8 @@ public class Spark {
             .dynamicInvokeResolver(dynamicInvokeResolver)
             .implicitCallModel(implicitCallModel)
             .callResolver(callResolver)
+            .virtualCallResolver(virtualCallResolver)
+            .seedEntryPointClinits(seedEntryPointClinits)
             .build();
   }
 

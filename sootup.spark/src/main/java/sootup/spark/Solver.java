@@ -43,12 +43,14 @@ import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
 import sootup.callgraph.GraphBasedCallGraph;
 import sootup.callgraph.MethodLookup;
 import sootup.callgraph.MutableCallGraph;
+import sootup.callgraph.StaticInitializerCalls;
 import sootup.callgraph.implicit.CallTargets;
 import sootup.callgraph.implicit.ImplicitCallContext;
 import sootup.callgraph.implicit.ImplicitCallModel;
 import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
 import sootup.callgraph.invokedynamic.FunctionalObject;
 import sootup.callgraph.reflection.ReflectionModel;
+import sootup.callgraph.scope.CallFilter;
 import sootup.callgraph.scope.CallResolver;
 import sootup.callgraph.scope.DefaultCallResolver;
 import sootup.callgraph.scope.VirtualCallResolver;
@@ -90,6 +92,19 @@ class Solver {
   private DynamicInvokeResolver dynamicInvokeResolver;
   private ImplicitCallModel implicitCallModel;
   private CallResolver callResolver;
+
+  /**
+   * Admits the calls to static initializers: in OTF mode those that reachable statements trigger,
+   * otherwise those of the CHA call graph that SPARK builds when none is given.
+   */
+  private VirtualCallResolver virtualCallResolver;
+
+  /** Whether the static initializers of the entry points' classes are entry methods too */
+  private boolean seedEntryPointClinits;
+
+  /** OTF mode: the calls to static initializers that the statements of a method trigger */
+  private StaticInitializerCalls staticInitializerCalls;
+
   private ImplicitCallContext implicitCallContext;
 
   /**
@@ -123,10 +138,16 @@ class Solver {
       ReflectionModel reflectionModel,
       DynamicInvokeResolver dynamicInvokeResolver,
       ImplicitCallModel implicitCallModel,
-      CallResolver callResolver) {
+      CallResolver callResolver,
+      VirtualCallResolver virtualCallResolver,
+      Boolean seedEntryPointClinits) {
     this.view = view;
     this.methodLookup = new MethodLookup(view);
     this.callResolver = callResolver != null ? callResolver : new DefaultCallResolver(view);
+    this.virtualCallResolver =
+        virtualCallResolver != null ? virtualCallResolver : VirtualCallResolver.all();
+    this.seedEntryPointClinits = seedEntryPointClinits == null || seedEntryPointClinits;
+    this.staticInitializerCalls = new StaticInitializerCalls(view, this.virtualCallResolver);
     this.reflectionModel = reflectionModel != null ? reflectionModel : ReflectionModel.none();
     this.dynamicInvokeResolver =
         dynamicInvokeResolver != null
@@ -153,30 +174,42 @@ class Solver {
             "a pre-built call graph was supplied but onFlyCallGraph is enabled; discarding it "
                 + "since OTF mode grows its own call graph incrementally from the entry points");
       }
-      requireEntryPoints(entryPoints);
-      GraphBasedCallGraph cg = new GraphBasedCallGraph(entryPoints);
-      for (MethodSignature ep : entryPoints) {
-        cg.addMethod(ep);
-      }
-      this.callGraph = cg;
+      this.callGraph = initialOnTheFlyCallGraph();
       this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
-    } else if (callGraph != null) {
-      this.callGraph = callGraph;
-      this.incrementalAnalysis = null;
     } else {
-      requireEntryPoints(entryPoints);
-      this.callGraph =
-          new ClassHierarchyAnalysisAlgorithm(
-                  view,
-                  this.callResolver,
-                  VirtualCallResolver.all(),
-                  true,
-                  this.reflectionModel,
-                  this.dynamicInvokeResolver,
-                  this.implicitCallModel)
-              .initialize(entryPoints);
+      this.callGraph = callGraph != null ? callGraph : chaCallGraph();
       this.incrementalAnalysis = null;
     }
+  }
+
+  /**
+   * OTF mode: the call graph to grow, without calls yet; its roots are the entry points and, with
+   * {@code seedEntryPointClinits}, the static initializers of their classes, as in the call graph
+   * algorithms
+   */
+  private MutableCallGraph initialOnTheFlyCallGraph() {
+    requireEntryPoints(entryPoints);
+    List<MethodSignature> roots = new ArrayList<>(entryPoints);
+    if (seedEntryPointClinits) {
+      roots.addAll(staticInitializerCalls.ofEntryPoints(entryPoints));
+    }
+    GraphBasedCallGraph cg = new GraphBasedCallGraph(roots);
+    roots.forEach(cg::addMethod);
+    return cg;
+  }
+
+  /** The CHA call graph of the entry points, when no call graph is given and none is built OTF */
+  private CallGraph chaCallGraph() {
+    requireEntryPoints(entryPoints);
+    return new ClassHierarchyAnalysisAlgorithm(
+            view,
+            callResolver,
+            virtualCallResolver,
+            seedEntryPointClinits,
+            reflectionModel,
+            dynamicInvokeResolver,
+            implicitCallModel)
+        .initialize(entryPoints);
   }
 
   private static void requireEntryPoints(List<MethodSignature> entryPoints) {
@@ -307,7 +340,7 @@ class Solver {
   private void solveOnTheFly() {
     MutableCallGraph cg = (MutableCallGraph) callGraph;
     NodeFactory nodeFactory = new NodeFactory(sparkOptions, view);
-    Deque<MethodSignature> worklist = new ArrayDeque<>(entryPoints);
+    Deque<MethodSignature> worklist = new ArrayDeque<>(callGraph.getEntryMethods());
     Set<MethodSignature> processed = new HashSet<>();
     Map<MethodSignature, MethodPAGStmtVisitor> visitors = new HashMap<>();
     List<MethodPAGStmtVisitor.PendingVirtualCall> pending = new ArrayList<>();
@@ -342,6 +375,7 @@ class Solver {
         Body body = body(method);
         bodies.put(sig, body);
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
+        addStaticInitializerCalls(method, body, cg, worklist);
         for (Stmt stmt : body.getStmts()) {
           if (stmt.isInvokableStmt() && stmt.asInvokableStmt().getInvokeExpr().isPresent()) {
             InvokableStmt call = stmt.asInvokableStmt();
@@ -500,6 +534,24 @@ class Solver {
   }
 
   private record CallSite(MethodSignature source, InvokableStmt stmt) {}
+
+  /**
+   * OTF mode: adds the calls to the static initializers that the statements of the method trigger,
+   * e.g. accessing a static field, as the call graph algorithms do.
+   */
+  private void addStaticInitializerCalls(
+      SootMethod method, Body body, MutableCallGraph cg, Deque<MethodSignature> worklist) {
+    for (CallGraph.Call call : staticInitializerCalls.of(method, body, CallFilter.all()).values()) {
+      MethodSignature clinit = call.targetMethodSignature();
+      if (!cg.containsMethod(clinit)) {
+        cg.addMethod(clinit);
+        worklist.add(clinit);
+      }
+      if (!cg.containsCall(call.sourceMethodSignature(), clinit, call.invokableStmt())) {
+        cg.addCall(call.sourceMethodSignature(), clinit, call.invokableStmt());
+      }
+    }
+  }
 
   /**
    * Resolves a virtual / interface call given the runtime type of the receiver and the static type

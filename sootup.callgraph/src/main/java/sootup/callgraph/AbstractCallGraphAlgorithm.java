@@ -380,19 +380,7 @@ public abstract class AbstractCallGraphAlgorithm implements CallGraphAlgorithm {
    * @return the list of static initializer signatures for the entry point classes
    */
   protected List<MethodSignature> getClinitFromEntryPoints(List<MethodSignature> entryPoints) {
-    return entryPoints.stream()
-        .map(
-            methodSignature ->
-                getSignatureOfImplementedStaticInitializer(methodSignature.getDeclClassType()))
-        .filter(Optional::isPresent)
-        .map(Optional::get)
-        .collect(Collectors.toList());
-  }
-
-  private Optional<MethodSignature> getSignatureOfImplementedStaticInitializer(
-      ClassType classType) {
-    return view.getMethod(view.getIdentifierFactory().getStaticInitializerSignature(classType))
-        .map(SootMethod::getSignature);
+    return staticInitializerCalls.ofEntryPoints(entryPoints);
   }
 
   /**
