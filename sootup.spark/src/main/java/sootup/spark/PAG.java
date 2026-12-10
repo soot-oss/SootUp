@@ -51,8 +51,8 @@ public class PAG {
   /**
    * Adds the edge from {@code source} to {@code target}, labeled by the kinds of its nodes.
    *
-   * @return whether the edge is new: false if the PAG already has it or it connects nodes no edge
-   *     can connect
+   * @return whether the edge is new: false if the PAG already has it, it connects a node to itself,
+   *     or it connects nodes no edge can connect
    */
   public boolean addEdge(Node source, Node target) {
     // a static field behaves like a global variable: writes and reads are assignments
@@ -82,6 +82,10 @@ public class PAG {
    * edge alone tells whether the pair is new.
    */
   private boolean addEdge(Node source, Node target, PAGEdge edge) {
+    if (source.equals(target)) {
+      // e.g. a = a, which changes no points-to set; the digraph has no self-loops
+      return false;
+    }
     int sIdx = delegate.findVertex(source);
     if (sIdx == -1) sIdx = delegate.addLabeledVertex(source);
     int tIdx = delegate.findVertex(target);

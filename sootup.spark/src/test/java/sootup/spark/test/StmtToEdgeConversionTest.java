@@ -1,6 +1,7 @@
 package sootup.spark.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collections;
@@ -21,6 +22,7 @@ import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
 import sootup.java.core.JavaIdentifierFactory;
 import sootup.spark.Engine;
+import sootup.spark.IncrementalPointsToAnalysis;
 import sootup.spark.MethodPAGStmtVisitor;
 import sootup.spark.NodeFactory;
 import sootup.spark.PAG;
@@ -67,6 +69,16 @@ public class StmtToEdgeConversionTest {
     val target = methodPAG.getDelegate().getVertexLabel(edge.target());
     assertEquals(SparkTestUtil.var(aType, "b", methodSig), target);
     assertEquals(SparkTestUtil.var(aType, "a", methodSig), source);
+  }
+
+  @Test
+  public void selfAssignmentAddsNoEdge() {
+    val pag = new PAG(SparkOptions.defaultOptions());
+    val analysis = new IncrementalPointsToAnalysis(pag);
+    val a = SparkTestUtil.var(aType, "a", methodSig);
+    // a = a: the digraph has no self-loops, and the assignment changes no points-to set
+    assertFalse(analysis.addEdge(a, a));
+    assertEquals(0, pag.getDelegate().numEdges());
   }
 
   @Test
