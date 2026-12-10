@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -49,11 +48,8 @@ import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
 import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
-import sootup.core.jimple.common.ref.JParameterRef;
-import sootup.core.jimple.common.ref.JThisRef;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.jimple.common.stmt.JAssignStmt;
-import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
 import sootup.core.jimple.visitor.AbstractStmtVisitor;
 import sootup.core.model.Body;
@@ -278,13 +274,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
     if (expr instanceof AbstractInstanceInvokeExpr instanceExpr) {
       val baseNode = nodeFactory.createNode(instanceExpr.getBase(), methodSignature);
-      val thisLocal =
-          body(sootMethod).getStmts().stream()
-              .filter(s -> s instanceof JIdentityStmt)
-              .map(s -> (JIdentityStmt) s)
-              .filter(s -> s.getRightOp() instanceof JThisRef)
-              .map(JIdentityStmt::getLeftOp)
-              .findFirst();
+      val thisLocal = Optional.ofNullable(body(sootMethod).getThisLocal());
       if (baseNode.isPresent() && thisLocal.isPresent()) {
         val thisNode = nodeFactory.createNode(thisLocal.get(), targetMethodSig);
         thisNode.ifPresent(node -> addPagEdge(baseNode.get(), node));
@@ -293,18 +283,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
     for (int i = 0; i < expr.getArgCount(); i++) {
       val argNode = nodeFactory.createNode(expr.getArg(i), methodSignature);
-      final int index = i;
-      val paramLocal =
-          body(sootMethod).getStmts().stream()
-              .filter(s -> s instanceof JIdentityStmt)
-              .map(s -> (JIdentityStmt) s)
-              .filter(s -> s.getRightOp() instanceof JParameterRef)
-              .filter(s -> ((JParameterRef) s.getRightOp()).getIndex() == index)
-              .map(JIdentityStmt::getLeftOp)
-              .findFirst();
-      if (argNode.isPresent() && paramLocal.isPresent()) {
-        val paramNode = nodeFactory.createNode(paramLocal.get(), targetMethodSig);
-        paramNode.ifPresent(node -> addPagEdge(argNode.get(), node));
+      val paramNode =
+          nodeFactory.createNode(body(sootMethod).getParameterLocal(i), targetMethodSig);
+      if (argNode.isPresent() && paramNode.isPresent()) {
+        addPagEdge(argNode.get(), paramNode.get());
       }
     }
 
@@ -414,17 +396,8 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   /** The local holding parameter {@code index}, or the receiver for {@code RECEIVER}. */
   private static Optional<Local> parameterLocal(Body body, int index) {
     return index == DynamicInvokeTarget.RECEIVER
-        ? identityLocal(body, ref -> ref instanceof JThisRef)
-        : identityLocal(body, ref -> ref instanceof JParameterRef p && p.getIndex() == index);
-  }
-
-  private static Optional<Local> identityLocal(Body body, Predicate<Value> rightOp) {
-    return body.getStmts().stream()
-        .filter(s -> s instanceof JIdentityStmt)
-        .map(s -> (JIdentityStmt) s)
-        .filter(s -> rightOp.test(s.getRightOp()))
-        .map(JIdentityStmt::getLeftOp)
-        .findFirst();
+        ? Optional.ofNullable(body.getThisLocal())
+        : Optional.of(body.getParameterLocal(index));
   }
 
   private Body body(SootMethod method) {
