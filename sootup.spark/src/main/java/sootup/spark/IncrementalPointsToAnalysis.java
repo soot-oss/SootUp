@@ -92,6 +92,11 @@ public class IncrementalPointsToAnalysis {
     indexIFR(src);
     indexIFR(tgt);
     apply(src, tgt, edge.getEdgeType());
+    if (pag.getOptions().isSimpleEdgesBidirectional()) {
+      // the PAG also added the edge from tgt to src: apply it, as propagation follows it only
+      // once the points-to set of tgt grows
+      apply(tgt, src, edge.getEdgeType());
+    }
     return true;
   }
 
