@@ -23,7 +23,6 @@ package sootup.spark;
  */
 
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -34,8 +33,9 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
+import sootup.callgraph.CallGraph;
 import sootup.callgraph.MethodLookup;
-import sootup.callgraph.MutableCallGraph;
+import sootup.callgraph.scope.CallFilter;
 import sootup.core.IdentifierFactory;
 import sootup.core.jimple.common.Immediate;
 import sootup.core.jimple.common.Local;
@@ -106,8 +106,7 @@ class ReflectiveCalls {
   private final ClassType objectType;
   private final NodeFactory nodeFactory;
   private final IncrementalPointsToAnalysis pta;
-  private final MutableCallGraph cg;
-  private final Deque<MethodSignature> worklist;
+  private final OnTheFlyCallGraph callGraph;
   private final Function<ClassType, List<MethodSignature>> staticInitializers;
   private final FieldSignature arrayElementField;
 
@@ -121,8 +120,7 @@ class ReflectiveCalls {
       NodeFactory nodeFactory,
       IncrementalPointsToAnalysis pta,
       MethodLookup methodLookup,
-      MutableCallGraph cg,
-      Deque<MethodSignature> worklist,
+      OnTheFlyCallGraph callGraph,
       Function<ClassType, List<MethodSignature>> staticInitializers) {
     this.view = view;
     this.identifierFactory = view.getIdentifierFactory();
@@ -131,8 +129,7 @@ class ReflectiveCalls {
     this.objectType = identifierFactory.getClassType("java.lang.Object");
     this.nodeFactory = nodeFactory;
     this.pta = pta;
-    this.cg = cg;
-    this.worklist = worklist;
+    this.callGraph = callGraph;
     this.staticInitializers = staticInitializers;
     this.arrayElementField = ValueToNodeConversionVisitor.arrayElementField(identifierFactory);
   }
@@ -142,7 +139,8 @@ class ReflectiveCalls {
    * reflective calls in application classes are resolved: the library's own reflection would make
    * large parts of the library reachable.
    */
-  void collect(@NonNull MethodSignature method, @NonNull Body body) {
+  void collect(
+      @NonNull MethodSignature method, @NonNull Body body, @NonNull CallFilter callFilter) {
     if (!view.getClass(method.getDeclClassType())
         .map(SootClass::isApplicationClass)
         .orElse(false)) {
@@ -154,7 +152,7 @@ class ReflectiveCalls {
       }
       InvokableStmt invokableStmt = stmt.asInvokableStmt();
       Optional<AbstractInvokeExpr> invokeExpr = invokableStmt.getInvokeExpr();
-      if (invokeExpr.isEmpty()) {
+      if (invokeExpr.isEmpty() || !callFilter.resolves(invokableStmt)) {
         continue;
       }
       kindOf(invokeExpr.get())
@@ -523,13 +521,6 @@ class ReflectiveCalls {
     if (!calls.computeIfAbsent(site.stmt(), stmt -> new HashSet<>()).add(target)) {
       return false;
     }
-    if (!cg.containsMethod(target)) {
-      cg.addMethod(target);
-      worklist.add(target);
-    }
-    if (!cg.containsCall(site.method(), target, site.stmt())) {
-      cg.addCall(site.method(), target, site.stmt());
-    }
-    return true;
+    return callGraph.addCall(new CallGraph.Call(site.method(), target, site.stmt()));
   }
 }

@@ -47,11 +47,11 @@ public class ExcludedCallsCollectingCallResolver extends DefaultCallResolver {
   @Override
   @NonNull
   public CallFilter tryAdvanceMethod(@NonNull SootMethod method) {
-    CallFilter filter = super.tryAdvanceMethod(method);
-    if (filter.resolvesNone()) {
+    CallFilter callFilter = super.tryAdvanceMethod(method);
+    if (callFilter.resolvesNone()) {
       visitedExcludedMethods.add(method.getSignature());
     }
-    return filter;
+    return callFilter;
   }
 
   /**
