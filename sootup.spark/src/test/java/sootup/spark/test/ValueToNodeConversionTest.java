@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import lombok.val;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -445,9 +446,11 @@ class ValueToNodeConversionTest {
 
   @Test
   void testCaughtExceptionRefToNodeConversion() {
+    // a handler reads the global variable that holds all thrown exceptions
     val caughtExceptionRef = JavaJimple.newCaughtExceptionRef(identifierFactory);
     val node = nodeFactory.createNode(caughtExceptionRef, methodSig);
-    assertTrue(node.isEmpty());
+    assertEquals(
+        Optional.of(ValueToNodeConversionVisitor.thrownExceptions(identifierFactory)), node);
   }
 
   @Test

@@ -386,7 +386,20 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseCaughtExceptionRef(@NonNull JCaughtExceptionRef ref) {
-    ignore(ref);
+    // a handler may catch any thrown exception
+    this.node = thrownExceptions(identifierFactory);
+  }
+
+  /**
+   * The global variable that holds all thrown exceptions: {@code throw} statements assign to it,
+   * and {@code @caughtexception} reads from it, like in Soot's Spark.
+   */
+  public static VariableNode thrownExceptions(@NonNull IdentifierFactory identifierFactory) {
+    return VariableNode.builder()
+        .name("<thrown exceptions>")
+        .type(identifierFactory.getClassType("java.lang.Throwable"))
+        .containingMethodSig(globalScope(identifierFactory))
+        .build();
   }
 
   @Override

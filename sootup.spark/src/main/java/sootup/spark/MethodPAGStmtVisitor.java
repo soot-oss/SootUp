@@ -48,9 +48,12 @@ import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
 import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
+import sootup.core.jimple.common.ref.JCaughtExceptionRef;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.jimple.common.stmt.JAssignStmt;
+import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
+import sootup.core.jimple.common.stmt.JThrowStmt;
 import sootup.core.jimple.visitor.AbstractStmtVisitor;
 import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
@@ -58,6 +61,7 @@ import sootup.core.signatures.MethodSignature;
 import sootup.core.views.View;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.LambdaAllocationNode;
+import sootup.spark.node.ValueToNodeConversionVisitor;
 
 @Slf4j
 @Builder
@@ -145,6 +149,28 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   public void caseInvokeStmt(JInvokeStmt stmt) {
     handleInvokeExpr(
         stmt.asInvokableStmt().getInvokeExpr().get(), Optional.empty(), stmt.asInvokableStmt());
+  }
+
+  /** {@code e := @caughtexception}: the handler receives the thrown exceptions. */
+  @Override
+  public void caseIdentityStmt(JIdentityStmt stmt) {
+    if (stmt.getRightOp() instanceof JCaughtExceptionRef) {
+      val left = nodeFactory.createNode(stmt.getLeftOp(), methodSignature);
+      val thrown = nodeFactory.createNode(stmt.getRightOp(), methodSignature);
+      if (left.isPresent() && thrown.isPresent()) {
+        addPagEdge(thrown.get(), left.get());
+      }
+    }
+  }
+
+  /** {@code throw e}: the exception may reach any handler. */
+  @Override
+  public void caseThrowStmt(JThrowStmt stmt) {
+    val thrown = nodeFactory.createNode(stmt.getOp(), methodSignature);
+    if (thrown.isPresent()) {
+      addPagEdge(
+          thrown.get(), ValueToNodeConversionVisitor.thrownExceptions(view.getIdentifierFactory()));
+    }
   }
 
   /** Routes a PAG edge through the propagator when running OTF, plain PAG otherwise. */
