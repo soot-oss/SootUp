@@ -1,6 +1,5 @@
 package sootup.java.bytecode.frontend.minimaltestsuite.java9;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -76,22 +75,23 @@ public class TryWithResourcesConciseTest extends MinimalBytecodeTestSuiteBase {
             "label1:",
             "l3 = \"\"",
             "label2:",
-            "l3 = virtualinvoke l1.<java.io.BufferedReader: java.lang.String readLine()>()",
-            "if l3 == null goto label8",
-            "$stack7 = <java.lang.System: java.io.PrintStream out>",
-            "virtualinvoke $stack7.<java.io.PrintStream: void println(java.lang.String)>(l3)",
+            "$stack7 = virtualinvoke l1.<java.io.BufferedReader: java.lang.String readLine()>()",
+            "l3 = $stack7",
+            "if $stack7 == null goto label8",
+            "$stack8 = <java.lang.System: java.io.PrintStream out>",
+            "virtualinvoke $stack8.<java.io.PrintStream: void println(java.lang.String)>(l3)",
             "goto label2",
             "label3:",
-            "$stack9 := @caughtexception",
-            "l3 = $stack9",
+            "$stack10 := @caughtexception",
+            "l3 = $stack10",
             "if l2 == null goto label7",
             "label4:",
             "virtualinvoke l2.<java.io.BufferedReader: void close()>()",
             "label5:",
             "goto label7",
             "label6:",
-            "$stack8 := @caughtexception",
-            "l4 = $stack8",
+            "$stack9 := @caughtexception",
+            "l4 = $stack9",
             "virtualinvoke l3.<java.lang.Throwable: void addSuppressed(java.lang.Throwable)>(l4)",
             "label7:",
             "throw l3",
@@ -103,6 +103,6 @@ public class TryWithResourcesConciseTest extends MinimalBytecodeTestSuiteBase {
             "return",
             "catch java.lang.Throwable from label1 to label3 with label3",
             "catch java.lang.Throwable from label4 to label5 with label6")
-        .collect(Collectors.toCollection(ArrayList::new));
+        .collect(Collectors.toList());
   }
 }

@@ -2,6 +2,7 @@ package sootup.java.bytecode.frontend;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -13,13 +14,17 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import sootup.core.inputlocation.AnalysisInputLocation;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.SlotLocal;
 import sootup.core.jimple.common.StackLocal;
+import sootup.core.jimple.common.expr.JVirtualInvokeExpr;
 import sootup.core.jimple.common.ref.JParameterRef;
 import sootup.core.jimple.common.ref.JThisRef;
+import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.model.Body;
 import sootup.core.model.SourceType;
@@ -235,5 +240,78 @@ public class LocalSlotIndexTest {
         }
       }
     }
+  }
+
+  @Test
+  void stackOperandSurvivesStoreBeforeBranchMergeAndSlotOverwrite(@TempDir Path directory)
+      throws IOException {
+    Files.write(directory.resolve("SlotMerge.class"), slotMergeClass());
+    JavaView view =
+        new JavaView(
+            new JavaClassPathAnalysisInputLocation(
+                directory.toString(), SourceType.Application, Collections.emptyList()));
+    Body body =
+        view.getClass(view.getIdentifierFactory().getClassType("SlotMerge"))
+            .orElseThrow()
+            .getMethod(
+                "evaluate",
+                List.of(
+                    PrimitiveType.getBoolean(),
+                    view.getIdentifierFactory().getType("java.lang.String"),
+                    view.getIdentifierFactory().getType("java.lang.String")))
+            .orElseThrow()
+            .getBody();
+
+    JVirtualInvokeExpr equalsCall =
+        body.getStmts().stream()
+            .filter(JAssignStmt.class::isInstance)
+            .map(JAssignStmt.class::cast)
+            .map(JAssignStmt::getRightOp)
+            .filter(JVirtualInvokeExpr.class::isInstance)
+            .map(JVirtualInvokeExpr.class::cast)
+            .findFirst()
+            .orElseThrow();
+    assertInstanceOf(StackLocal.class, equalsCall.getBase());
+  }
+
+  private static byte[] slotMergeClass() {
+    ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+    writer.visit(
+        Opcodes.V1_8,
+        Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
+        "SlotMerge",
+        null,
+        "java/lang/Object",
+        null);
+
+    MethodVisitor method =
+        writer.visitMethod(
+            Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
+            "evaluate",
+            "(ZLjava/lang/String;Ljava/lang/String;)Z",
+            null,
+            null);
+    Label cacheMiss = new Label();
+    Label merged = new Label();
+    method.visitCode();
+    method.visitVarInsn(Opcodes.ILOAD, 0);
+    method.visitJumpInsn(Opcodes.IFEQ, cacheMiss);
+    method.visitVarInsn(Opcodes.ALOAD, 1);
+    method.visitJumpInsn(Opcodes.GOTO, merged);
+    method.visitLabel(cacheMiss);
+    method.visitLdcInsn("fresh");
+    method.visitInsn(Opcodes.DUP);
+    method.visitVarInsn(Opcodes.ASTORE, 1);
+    method.visitLabel(merged);
+    method.visitVarInsn(Opcodes.ALOAD, 2);
+    method.visitVarInsn(Opcodes.ASTORE, 1);
+    method.visitLdcInsn("");
+    method.visitMethodInsn(
+        Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals", "(Ljava/lang/Object;)Z", false);
+    method.visitInsn(Opcodes.IRETURN);
+    method.visitMaxs(0, 0);
+    method.visitEnd();
+    writer.visitEnd();
+    return writer.toByteArray();
   }
 }

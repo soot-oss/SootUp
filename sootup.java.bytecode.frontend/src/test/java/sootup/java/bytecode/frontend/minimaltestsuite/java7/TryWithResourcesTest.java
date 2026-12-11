@@ -1,6 +1,5 @@
 package sootup.java.bytecode.frontend.minimaltestsuite.java7;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -55,19 +54,20 @@ public class TryWithResourcesTest extends MinimalBytecodeTestSuiteBase {
             "label01:",
             "l3 = \"\"",
             "label02:",
-            "l3 = virtualinvoke l1.<java.io.BufferedReader: java.lang.String readLine()>()",
-            "if l3 == null goto label09",
-            "$stack8 = <java.lang.System: java.io.PrintStream out>",
-            "virtualinvoke $stack8.<java.io.PrintStream: void println(java.lang.String)>(l3)",
+            "$stack8 = virtualinvoke l1.<java.io.BufferedReader: java.lang.String readLine()>()",
+            "l3 = $stack8",
+            "if $stack8 == null goto label09",
+            "$stack9 = <java.lang.System: java.io.PrintStream out>",
+            "virtualinvoke $stack9.<java.io.PrintStream: void println(java.lang.String)>(l3)",
             "goto label02",
             "label03:",
-            "$stack11 := @caughtexception",
-            "l3 = $stack11",
+            "$stack12 := @caughtexception",
+            "l3 = $stack12",
             "l2 = l3",
             "throw l3",
             "label04:",
-            "$stack10 := @caughtexception",
-            "l4 = $stack10",
+            "$stack11 := @caughtexception",
+            "l4 = $stack11",
             "label05:",
             "if l1 == null goto label15",
             "if l2 == null goto label14",
@@ -76,8 +76,8 @@ public class TryWithResourcesTest extends MinimalBytecodeTestSuiteBase {
             "label07:",
             "goto label15",
             "label08:",
-            "$stack9 := @caughtexception",
-            "l5 = $stack9",
+            "$stack10 := @caughtexception",
+            "l5 = $stack10",
             "virtualinvoke l2.<java.lang.Throwable: void addSuppressed(java.lang.Throwable)>(l5)",
             "goto label15",
             "label09:",
@@ -88,8 +88,8 @@ public class TryWithResourcesTest extends MinimalBytecodeTestSuiteBase {
             "label11:",
             "goto label16",
             "label12:",
-            "$stack12 := @caughtexception",
-            "l3 = $stack12",
+            "$stack13 := @caughtexception",
+            "l3 = $stack13",
             "virtualinvoke l2.<java.lang.Throwable: void addSuppressed(java.lang.Throwable)>(l3)",
             "goto label16",
             "label13:",
@@ -105,6 +105,6 @@ public class TryWithResourcesTest extends MinimalBytecodeTestSuiteBase {
             "catch java.lang.Throwable from label03 to label05 with label04",
             "catch java.lang.Throwable from label06 to label07 with label08",
             "catch java.lang.Throwable from label10 to label11 with label12")
-        .collect(Collectors.toCollection(ArrayList::new));
+        .collect(Collectors.toList());
   }
 }
