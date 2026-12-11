@@ -183,3 +183,146 @@ Example:
 ![SSA Example_2](assets/figures/SSA%20Example_2.png)
 
 In the given example, the StaticSingleAssignmentFormer assigns each`IdentityStmt`and`AssignStmt`to a new local variable . And each use uses the local variable which is most recently defined. Sometimes, it is impossible to determine the most recently defined local variable for a use in a join block. In this case, the StaticSingleAssignmentFormer will insert a`PhiStmt`in the front of the join block to merge all most recently defined local variables and assign them a new local variable.
+
+## Order of the interceptors
+
+The interceptors run in the order of the list given to the input location. Some of them only work, or only work well, on a body that earlier interceptors have prepared.
+
+The default list for Java bytecode (`BytecodeBodyInterceptors.Default`):
+
+```
+NopEliminator → EmptySwitchEliminator → CastAndReturnInliner → LocalSplitter → Aggregator
+  → CopyPropagator → ConstantPropagatorAndFolder → TypeAssigner
+```
+
+The default list for dex code (`DexBodyInterceptors.Default`):
+
+```
+LocalSplitter → DexSharedConstantSplitter → DexNumberTranformer → DexNullTransformer
+  → DexArrayIndexConstantInliner
+```
+
+What the interceptors expect of the body they get:
+
+| Interceptor | Expects | Otherwise |
+|---|---|---|
+| `Aggregator` | split locals (`LocalSplitter`) | it inlines only a local with a single definition and a single use in the whole body, so it leaves a local alone whose slot is reused |
+| `CopyPropagator` | a definition that reaches every use of a local | it throws an `IllegalStateException`. Dead code can contain such uses, e.g. the exception handlers that `dx` leaves for try-with-resources: run `UnreachableCodeEliminator` before it when adding the bytecode interceptors to the dex ones |
+| `DexNumberTranformer`, `DexNullTransformer` | split locals | dex code reuses a register for values of different types, and they decide per local whether its constants are floats or nulls |
+| `ConstantPropagatorAndFolder`, `CopyPropagator` on dex code | `DexNumberTranformer` and `DexNullTransformer` before them | constants still hold the int bits of a float, and folding computes with them as ints |
+| `TypeAssigner` | the locals that the other interceptors leave | it types the locals that exist when it runs and adds the casts the typing needs |
+| `TrapTightener` | typed locals (`TypeAssigner`) | a `throw` of an untyped local is taken to throw any `Throwable`, so fewer exceptional flows are removed. It removes the handlers that become unreachable itself |
+| `LocalPacker`, `LocalNameStandardizer` | typed locals (`TypeAssigner`) | they group and name the locals by their type |
+
+`InvokeDynamicDesugarer`, which is not in the default lists, has no such requirement: it takes the types of the values it concatenates from the signature of the `invokedynamic` call.
+
+### Example: `Aggregator` needs split locals
+
+javac gives `a` and `b` one slot, and `c` and `d` another, which become the locals `l1` and `l2` (`l0` is the parameter `p`):
+
+```java
+static void reusedSlots(int p) {
+  { int a = p + 1; int c = a; g(c); }
+  { int b = p + 2; int d = b; g(d); }
+}
+```
+
+=== "Aggregator only"
+
+    `l1` and `l2` have two definitions each, so the copies stay:
+
+    ```
+    l1 = l0 + 1;
+    l2 = l1;
+    staticinvoke <Examples: void g(int)>(l2);
+    l1 = l0 + 2;
+    l2 = l1;
+    staticinvoke <Examples: void g(int)>(l2);
+    ```
+
+=== "LocalSplitter"
+
+    The two definitions of `l1` are independent, as are the two of `l2`, so each gets its own local: `l1#0` and `l2#0` for the first block, `l1#1` and `l2#1` for the second:
+
+    ```
+    l1#0 = l0 + 1;
+    l2#0 = l1#0;
+    staticinvoke <Examples: void g(int)>(l2#0);
+    l1#1 = l0 + 2;
+    l2#1 = l1#1;
+    staticinvoke <Examples: void g(int)>(l2#1);
+    ```
+
+=== "LocalSplitter, then Aggregator"
+
+    Now `l1#0` and `l1#1` each have one definition and one use, so the `Aggregator` moves each definition's right-hand side into the copy that uses it, and removes the definition:
+
+    ```
+    l2#0 = l0 + 1;
+    staticinvoke <Examples: void g(int)>(l2#0);
+    l2#1 = l0 + 2;
+    staticinvoke <Examples: void g(int)>(l2#1);
+    ```
+
+### Example: `TrapTightener` needs typed locals
+
+```java
+static void rethrow() {
+  try {
+    try { g(0); } catch (IllegalStateException e) { throw e; }
+  } catch (ArithmeticException e) {
+    g(1);
+  }
+}
+```
+
+=== "TrapTightener before TypeAssigner"
+
+    The caught exception `$stack2` is still untyped, and the local `l0#1` that rethrows it is only known as a `Throwable`. A `Throwable` may be an `ArithmeticException`, so the `throw` keeps its flow to that handler, through the trap below:
+
+    ```
+    unknown $stack2;
+    java.lang.Throwable l0#1;
+    ...
+      label3:
+        $stack2 := @caughtexception;
+        l0#1 = $stack2;
+      label4:
+        throw l0#1;
+      label5:
+        $stack1 := @caughtexception;
+    ...
+     catch java.lang.ArithmeticException from label4 to label5 with label5;
+    ```
+
+=== "TypeAssigner"
+
+    `TypeAssigner` on its own types both locals as `IllegalStateException`, but keeps every trap, including the one that covers the `throw`:
+
+    ```
+    java.lang.IllegalStateException $stack2, l0#1;
+    ...
+      label5:
+        $stack2 := @caughtexception;
+        l0#1 = $stack2;
+        throw l0#1;
+      label6:
+    ...
+     catch java.lang.ArithmeticException from label5 to label6 with label3;
+    ```
+
+=== "TrapTightener after TypeAssigner"
+
+    Run after `TypeAssigner`, `TrapTightener` sees that `l0#1` is an `IllegalStateException`, which no `ArithmeticException` handler catches, and removes that trap:
+
+    ```
+    java.lang.IllegalStateException $stack2, l0#1;
+    ...
+      label3:
+        $stack2 := @caughtexception;
+        l0#1 = $stack2;
+        throw l0#1;
+      label4:
+        $stack1 := @caughtexception;
+    ...
+    ```
