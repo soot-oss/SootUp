@@ -863,6 +863,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#order-of-the-interceptors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order of the interceptors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order of the interceptors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example-aggregator-needs-split-locals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: Aggregator needs split locals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#example-traptightener-needs-typed-locals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: TrapTightener needs typed locals
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1787,6 +1826,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#order-of-the-interceptors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Order of the interceptors
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Order of the interceptors">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example-aggregator-needs-split-locals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: Aggregator needs split locals
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#example-traptightener-needs-typed-locals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example: TrapTightener needs typed locals
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1968,6 +2046,209 @@ b = use(a); // a, b are local variables, const is a constant
 <p><img alt="SSA Example_1" src="assets/figures/SSA%20Example_1.png" /></p>
 <p><img alt="SSA Example_2" src="assets/figures/SSA%20Example_2.png" /></p>
 <p>In the given example, the StaticSingleAssignmentFormer assigns each<code>IdentityStmt</code>and<code>AssignStmt</code>to a new local variable . And each use uses the local variable which is most recently defined. Sometimes, it is impossible to determine the most recently defined local variable for a use in a join block. In this case, the StaticSingleAssignmentFormer will insert a<code>PhiStmt</code>in the front of the join block to merge all most recently defined local variables and assign them a new local variable.</p>
+<h2 id="order-of-the-interceptors">Order of the interceptors</h2>
+<p>The interceptors run in the order of the list given to the input location. Some of them only work, or only work well, on a body that earlier interceptors have prepared.</p>
+<p>The default list for Java bytecode (<code>BytecodeBodyInterceptors.Default</code>):</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span></pre></div></td><td class="code"><div><pre><span></span><code>NopEliminator → EmptySwitchEliminator → CastAndReturnInliner → LocalSplitter → Aggregator
+  → CopyPropagator → ConstantPropagatorAndFolder → TypeAssigner
+</code></pre></div></td></tr></table></div>
+<p>The default list for dex code (<code>DexBodyInterceptors.Default</code>):</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span></pre></div></td><td class="code"><div><pre><span></span><code>LocalSplitter → DexSharedConstantSplitter → DexNumberTranformer → DexNullTransformer
+  → DexArrayIndexConstantInliner
+</code></pre></div></td></tr></table></div>
+<p>What the interceptors expect of the body they get:</p>
+<table>
+<thead>
+<tr>
+<th>Interceptor</th>
+<th>Expects</th>
+<th>Otherwise</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Aggregator</code></td>
+<td>split locals (<code>LocalSplitter</code>)</td>
+<td>it inlines only a local with a single definition and a single use in the whole body, so it leaves a local alone whose slot is reused</td>
+</tr>
+<tr>
+<td><code>CopyPropagator</code></td>
+<td>a definition that reaches every use of a local</td>
+<td>it throws an <code>IllegalStateException</code>. Dead code can contain such uses, e.g. the exception handlers that <code>dx</code> leaves for try-with-resources: run <code>UnreachableCodeEliminator</code> before it when adding the bytecode interceptors to the dex ones</td>
+</tr>
+<tr>
+<td><code>DexNumberTranformer</code>, <code>DexNullTransformer</code></td>
+<td>split locals</td>
+<td>dex code reuses a register for values of different types, and they decide per local whether its constants are floats or nulls</td>
+</tr>
+<tr>
+<td><code>ConstantPropagatorAndFolder</code>, <code>CopyPropagator</code> on dex code</td>
+<td><code>DexNumberTranformer</code> and <code>DexNullTransformer</code> before them</td>
+<td>constants still hold the int bits of a float, and folding computes with them as ints</td>
+</tr>
+<tr>
+<td><code>TypeAssigner</code></td>
+<td>the locals that the other interceptors leave</td>
+<td>it types the locals that exist when it runs and adds the casts the typing needs</td>
+</tr>
+<tr>
+<td><code>TrapTightener</code></td>
+<td>typed locals (<code>TypeAssigner</code>)</td>
+<td>a <code>throw</code> of an untyped local is taken to throw any <code>Throwable</code>, so fewer exceptional flows are removed. It removes the handlers that become unreachable itself</td>
+</tr>
+<tr>
+<td><code>LocalPacker</code>, <code>LocalNameStandardizer</code></td>
+<td>typed locals (<code>TypeAssigner</code>)</td>
+<td>they group and name the locals by their type</td>
+</tr>
+</tbody>
+</table>
+<p><code>InvokeDynamicDesugarer</code>, which is not in the default lists, has no such requirement: it takes the types of the values it concatenates from the signature of the <code>invokedynamic</code> call.</p>
+<h3 id="example-aggregator-needs-split-locals">Example: <code>Aggregator</code> needs split locals</h3>
+<p>javac gives <code>a</code> and <code>b</code> one slot, and <code>c</code> and <code>d</code> another, which become the locals <code>l1</code> and <code>l2</code> (<code>l0</code> is the parameter <code>p</code>):</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="kd">static</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">reusedSlots</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">p</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="p">{</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">a</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">p</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">c</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">a</span><span class="p">;</span><span class="w"> </span><span class="n">g</span><span class="p">(</span><span class="n">c</span><span class="p">);</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">{</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">b</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">p</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">d</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">b</span><span class="p">;</span><span class="w"> </span><span class="n">g</span><span class="p">(</span><span class="n">d</span><span class="p">);</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div></td></tr></table></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Aggregator only</label><label for="__tabbed_1_2">LocalSplitter</label><label for="__tabbed_1_3">LocalSplitter, then Aggregator</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><code>l1</code> and <code>l2</code> have two definitions each, so the copies stay:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span>
+<span class="normal">5</span>
+<span class="normal">6</span></pre></div></td><td class="code"><div><pre><span></span><code>l1 = l0 + 1;
+l2 = l1;
+staticinvoke &lt;Examples: void g(int)&gt;(l2);
+l1 = l0 + 2;
+l2 = l1;
+staticinvoke &lt;Examples: void g(int)&gt;(l2);
+</code></pre></div></td></tr></table></div>
+</div>
+<div class="tabbed-block">
+<p>The two definitions of <code>l1</code> are independent, as are the two of <code>l2</code>, so each gets its own local: <code>l1#0</code> and <code>l2#0</code> for the first block, <code>l1#1</code> and <code>l2#1</code> for the second:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span>
+<span class="normal">5</span>
+<span class="normal">6</span></pre></div></td><td class="code"><div><pre><span></span><code>l1#0 = l0 + 1;
+l2#0 = l1#0;
+staticinvoke &lt;Examples: void g(int)&gt;(l2#0);
+l1#1 = l0 + 2;
+l2#1 = l1#1;
+staticinvoke &lt;Examples: void g(int)&gt;(l2#1);
+</code></pre></div></td></tr></table></div>
+</div>
+<div class="tabbed-block">
+<p>Now <code>l1#0</code> and <code>l1#1</code> each have one definition and one use, so the <code>Aggregator</code> moves each definition's right-hand side into the copy that uses it, and removes the definition:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span></pre></div></td><td class="code"><div><pre><span></span><code>l2#0 = l0 + 1;
+staticinvoke &lt;Examples: void g(int)&gt;(l2#0);
+l2#1 = l0 + 2;
+staticinvoke &lt;Examples: void g(int)&gt;(l2#1);
+</code></pre></div></td></tr></table></div>
+</div>
+</div>
+</div>
+<h3 id="example-traptightener-needs-typed-locals">Example: <code>TrapTightener</code> needs typed locals</h3>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span>
+<span class="normal">5</span>
+<span class="normal">6</span>
+<span class="normal">7</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="kd">static</span><span class="w"> </span><span class="kt">void</span><span class="w"> </span><span class="nf">rethrow</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="k">try</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">try</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">g</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="n">IllegalStateException</span><span class="w"> </span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">throw</span><span class="w"> </span><span class="n">e</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span><span class="w"> </span><span class="k">catch</span><span class="w"> </span><span class="p">(</span><span class="n">ArithmeticException</span><span class="w"> </span><span class="n">e</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">g</span><span class="p">(</span><span class="mi">1</span><span class="p">);</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div></td></tr></table></div>
+<div class="tabbed-set tabbed-alternate" data-tabs="2:3"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">TrapTightener before TypeAssigner</label><label for="__tabbed_2_2">TypeAssigner</label><label for="__tabbed_2_3">TrapTightener after TypeAssigner</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p>The caught exception <code>$stack2</code> is still untyped, and the local <code>l0#1</code> that rethrows it is only known as a <code>Throwable</code>. A <code>Throwable</code> may be an <code>ArithmeticException</code>, so the <code>throw</code> keeps its flow to that handler, through the trap below:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 1</span>
+<span class="normal"> 2</span>
+<span class="normal"> 3</span>
+<span class="normal"> 4</span>
+<span class="normal"> 5</span>
+<span class="normal"> 6</span>
+<span class="normal"> 7</span>
+<span class="normal"> 8</span>
+<span class="normal"> 9</span>
+<span class="normal">10</span>
+<span class="normal">11</span>
+<span class="normal">12</span></pre></div></td><td class="code"><div><pre><span></span><code>unknown $stack2;
+java.lang.Throwable l0#1;
+...
+  label3:
+    $stack2 := @caughtexception;
+    l0#1 = $stack2;
+  label4:
+    throw l0#1;
+  label5:
+    $stack1 := @caughtexception;
+...
+ catch java.lang.ArithmeticException from label4 to label5 with label5;
+</code></pre></div></td></tr></table></div>
+</div>
+<div class="tabbed-block">
+<p><code>TypeAssigner</code> on its own types both locals as <code>IllegalStateException</code>, but keeps every trap, including the one that covers the <code>throw</code>:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span>
+<span class="normal">5</span>
+<span class="normal">6</span>
+<span class="normal">7</span>
+<span class="normal">8</span>
+<span class="normal">9</span></pre></div></td><td class="code"><div><pre><span></span><code>java.lang.IllegalStateException $stack2, l0#1;
+...
+  label5:
+    $stack2 := @caughtexception;
+    l0#1 = $stack2;
+    throw l0#1;
+  label6:
+...
+ catch java.lang.ArithmeticException from label5 to label6 with label3;
+</code></pre></div></td></tr></table></div>
+</div>
+<div class="tabbed-block">
+<p>Run after <code>TypeAssigner</code>, <code>TrapTightener</code> sees that <code>l0#1</code> is an <code>IllegalStateException</code>, which no <code>ArithmeticException</code> handler catches, and removes that trap:</p>
+<div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
+<span class="normal">2</span>
+<span class="normal">3</span>
+<span class="normal">4</span>
+<span class="normal">5</span>
+<span class="normal">6</span>
+<span class="normal">7</span>
+<span class="normal">8</span>
+<span class="normal">9</span></pre></div></td><td class="code"><div><pre><span></span><code>java.lang.IllegalStateException $stack2, l0#1;
+...
+  label3:
+    $stack2 := @caughtexception;
+    l0#1 = $stack2;
+    throw l0#1;
+  label4:
+    $stack1 := @caughtexception;
+...
+</code></pre></div></td></tr></table></div>
+</div>
+</div>
+</div>
 
 
 
