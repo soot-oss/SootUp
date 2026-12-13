@@ -22,16 +22,9 @@ package sootup.spark;
  * #L%
  */
 
-import java.util.List;
-import lombok.Builder;
 import lombok.NonNull;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.implicit.ImplicitCallModel;
-import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
-import sootup.callgraph.reflection.ReflectionModel;
-import sootup.callgraph.scope.CallResolver;
-import sootup.core.signatures.MethodSignature;
-import sootup.core.views.View;
 
 /**
  * Main access point to SPARK's functionality.
@@ -56,10 +49,14 @@ import sootup.core.views.View;
  * on, since OTF mode grows its own call graph incrementally from the entry points instead of
  * consuming one.
  *
- * <p>Spark has no {@code <clinit>}-handling knob of its own; this is also the way to control it in
- * the non-OTF path. Pre-build the graph with {@code ClassHierarchyAnalysisAlgorithm}'s {@code
- * seedEntryPointClinits}/{@code sootup.callgraph.scope.VirtualCallResolver} constructor and pass it
- * via {@code callGraph(...)} instead of letting Spark run CHA with its defaults.
+ * <p>{@code callResolver(...)} (default {@code DefaultCallResolver}), {@code
+ * virtualCallResolver(...)} (default {@code VirtualCallResolver.all()}) and {@code
+ * seedEntryPointClinits(...)} (default {@code true}) decide how the call graph is explored, as in
+ * the call graph algorithms: in OTF mode, which statements of a reached method get calls, whether
+ * each call is added and its target analyzed, and whether the static initializers of the entry
+ * points' classes are entry methods; otherwise, the same for the CHA call graph that Spark builds.
+ * The PAG of every method in the call graph is built, also of one whose calls are excluded. A
+ * pre-built {@code callGraph} brings its own call graph.
  *
  * <p>{@code reflectionModel(...)} (default {@code ReflectionModel.none()}) makes reflective calls
  * explicit in every body Spark reads. {@code dynamicInvokeResolver(...)} (default {@code
@@ -73,9 +70,6 @@ import sootup.core.views.View;
  * CallGraph.Call#implicitInvocation()}). Either way, an implicit call is dispatched on the
  * points-to set of its invocation's receiver, whose values flow into the callee, and attributed to
  * the causing statement.
- *
- * <p>{@code callResolver(...)} (default {@code DefaultCallResolver}): the methods whose calls
- * Spark's own CHA follows. Ignored with a pre-built {@code callGraph} or OTF mode.
  */
 public class Spark {
 
@@ -84,27 +78,13 @@ public class Spark {
   private PointsToAnalysis pta;
   private CallGraph pointsToCallGraph;
 
-  @Builder
-  Spark(
-      @NonNull View view,
-      List<MethodSignature> entryPoints,
-      SparkOptions sparkOptions,
-      CallGraph callGraph,
-      ReflectionModel reflectionModel,
-      DynamicInvokeResolver dynamicInvokeResolver,
-      ImplicitCallModel implicitCallModel,
-      CallResolver callResolver) {
-    this.solver =
-        Solver.builder()
-            .view(view)
-            .entryPoints(entryPoints)
-            .sparkOptions(sparkOptions)
-            .callGraph(callGraph)
-            .reflectionModel(reflectionModel)
-            .dynamicInvokeResolver(dynamicInvokeResolver)
-            .implicitCallModel(implicitCallModel)
-            .callResolver(callResolver)
-            .build();
+  Spark(@NonNull Solver solver) {
+    this.solver = solver;
+  }
+
+  @NonNull
+  public static SparkBuilder builder() {
+    return new SparkBuilder();
   }
 
   /**

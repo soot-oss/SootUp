@@ -36,10 +36,28 @@ public abstract class PrimitiveType extends Type {
    * @param name the primitive's name
    */
   private PrimitiveType(@NonNull String name) {
-    this.name = name;
+    this(name, NO_WIDENING);
   }
 
+  /**
+   * @param name the primitive's name
+   * @param wideningRank the position of the type in the order of the widening primitive conversions
+   */
+  private PrimitiveType(@NonNull String name, int wideningRank) {
+    this.name = name;
+    this.wideningRank = wideningRank;
+  }
+
+  /** The widening rank of the types that take part in no widening primitive conversion */
+  private static final int NO_WIDENING = -1;
+
   @NonNull private final String name;
+
+  /**
+   * The position of the type in byte, short and char, int, long, float, double: a type widens to
+   * the types of a higher rank, except to char; {@link #NO_WIDENING} for e.g. boolean.
+   */
+  private final int wideningRank;
 
   /**
    * Gets the primitive type's name.
@@ -62,6 +80,25 @@ public abstract class PrimitiveType extends Type {
    */
   @NonNull
   public abstract String getBoxedName();
+
+  /**
+   * Whether a value of this type can be converted to the given type by a widening primitive
+   * conversion, e.g. byte to int or char to long. The identity conversion is not a widening.
+   *
+   * @see <a href="https://docs.oracle.com/javase/specs/jls/se25/html/jls-5.html#jls-5.1.2">5.1.2.
+   *     Widening Primitive Conversion</a>
+   * @param target the type to convert to
+   * @return whether the conversion is widening
+   */
+  public boolean isWideningTo(@NonNull PrimitiveType target) {
+    if (wideningRank == NO_WIDENING
+        || target.wideningRank == NO_WIDENING
+        || wideningRank >= target.wideningRank) {
+      return false;
+    }
+    // char is unsigned: byte and short do not widen to it, and it widens to int and above
+    return !(target instanceof CharType);
+  }
 
   @Override
   @NonNull
@@ -245,7 +282,7 @@ public abstract class PrimitiveType extends Type {
     private static final ByteType INSTANCE = new ByteType();
 
     private ByteType() {
-      super("byte");
+      super("byte", 0);
     }
 
     public static ByteType getInstance() {
@@ -283,7 +320,7 @@ public abstract class PrimitiveType extends Type {
     private static final ShortType INSTANCE = new ShortType();
 
     private ShortType() {
-      super("short");
+      super("short", 1);
     }
 
     public static ShortType getInstance() {
@@ -321,11 +358,15 @@ public abstract class PrimitiveType extends Type {
     private static final IntType INSTANCE = new IntType();
 
     public IntType() {
-      super("int");
+      super("int", 2);
     }
 
     protected IntType(@NonNull String name) {
       super(name);
+    }
+
+    private IntType(@NonNull String name, int wideningRank) {
+      super(name, wideningRank);
     }
 
     @Override
@@ -378,7 +419,7 @@ public abstract class PrimitiveType extends Type {
     private static final DoubleType INSTANCE = new DoubleType();
 
     private DoubleType() {
-      super("double");
+      super("double", 5);
     }
 
     public static DoubleType getInstance() {
@@ -431,7 +472,7 @@ public abstract class PrimitiveType extends Type {
     private static final LongType INSTANCE = new LongType();
 
     private LongType() {
-      super("long");
+      super("long", 3);
     }
 
     public static LongType getInstance() {
@@ -479,7 +520,7 @@ public abstract class PrimitiveType extends Type {
     private static final FloatType INSTANCE = new FloatType();
 
     private FloatType() {
-      super("float");
+      super("float", 4);
     }
 
     public static FloatType getInstance() {
@@ -532,7 +573,7 @@ public abstract class PrimitiveType extends Type {
     private static final CharType INSTANCE = new CharType();
 
     private CharType() {
-      super("char");
+      super("char", 1);
     }
 
     public static CharType getInstance() {

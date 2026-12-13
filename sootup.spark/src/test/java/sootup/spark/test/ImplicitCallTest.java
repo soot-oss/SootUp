@@ -27,6 +27,7 @@ import sootup.core.types.ClassType;
 import sootup.core.types.VoidType;
 import sootup.spark.Engine;
 import sootup.spark.Spark;
+import sootup.spark.SparkBuilder;
 import sootup.spark.SparkCallGraphConfig;
 import sootup.spark.SparkOptions;
 
@@ -95,14 +96,20 @@ public class ImplicitCallTest {
         .computeCallGraph();
   }
 
+  private Spark spark(ImplicitCallModel model, boolean onFly) {
+    return sparkBuilder(model, onFly).build();
+  }
+
   private Spark spark(ImplicitCallModel model, boolean onFly, CallResolver callResolver) {
+    return sparkBuilder(model, onFly).callResolver(callResolver).build();
+  }
+
+  private SparkBuilder sparkBuilder(ImplicitCallModel model, boolean onFly) {
     return Spark.builder()
         .view(SparkTestUtil.view)
         .entryPoints(List.of(mainSig))
         .sparkOptions(SparkOptions.builder().onFlyCallGraph(onFly).build())
-        .implicitCallModel(model)
-        .callResolver(callResolver)
-        .build();
+        .implicitCallModel(model);
   }
 
   private Set<?> thisTypes(Spark spark, MethodSignature method) {
@@ -124,7 +131,7 @@ public class ImplicitCallTest {
   public void implicitReceiverFlowsIntoTheCallee(boolean onFly) {
     assertEquals(
         Set.of(SparkTestUtil.idFactory.getClassType("ImplicitCall$Passed")),
-        thisTypes(spark(callsWork, onFly, null), passedWork));
+        thisTypes(spark(callsWork, onFly), passedWork));
   }
 
   @ParameterizedTest
