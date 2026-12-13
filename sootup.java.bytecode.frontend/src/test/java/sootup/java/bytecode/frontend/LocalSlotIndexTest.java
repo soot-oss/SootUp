@@ -15,17 +15,27 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
-import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.MethodNode;
 import sootup.core.inputlocation.AnalysisInputLocation;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.SlotLocal;
 import sootup.core.jimple.common.StackLocal;
+import sootup.core.jimple.common.Value;
+import sootup.core.jimple.common.constant.DoubleConstant;
+import sootup.core.jimple.common.constant.IntConstant;
+import sootup.core.jimple.common.constant.LongConstant;
+import sootup.core.jimple.common.constant.StringConstant;
+import sootup.core.jimple.common.expr.AbstractInvokeExpr;
+import sootup.core.jimple.common.expr.JStaticInvokeExpr;
 import sootup.core.jimple.common.expr.JVirtualInvokeExpr;
 import sootup.core.jimple.common.ref.JParameterRef;
 import sootup.core.jimple.common.ref.JThisRef;
 import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
+import sootup.core.jimple.common.stmt.JReturnStmt;
+import sootup.core.jimple.common.stmt.Stmt;
 import sootup.core.model.Body;
 import sootup.core.model.SourceType;
 import sootup.core.types.PrimitiveType;
@@ -245,55 +255,9 @@ public class LocalSlotIndexTest {
   @Test
   void stackOperandSurvivesStoreBeforeBranchMergeAndSlotOverwrite(@TempDir Path directory)
       throws IOException {
-    Files.write(directory.resolve("SlotMerge.class"), slotMergeClass());
-    JavaView view =
-        new JavaView(
-            new JavaClassPathAnalysisInputLocation(
-                directory.toString(), SourceType.Application, Collections.emptyList()));
-    Body body =
-        view.getClass(view.getIdentifierFactory().getClassType("SlotMerge"))
-            .orElseThrow()
-            .getMethod(
-                "evaluate",
-                List.of(
-                    PrimitiveType.getBoolean(),
-                    view.getIdentifierFactory().getType("java.lang.String"),
-                    view.getIdentifierFactory().getType("java.lang.String")))
-            .orElseThrow()
-            .getBody();
-
-    JVirtualInvokeExpr equalsCall =
-        body.getStmts().stream()
-            .filter(JAssignStmt.class::isInstance)
-            .map(JAssignStmt.class::cast)
-            .map(JAssignStmt::getRightOp)
-            .filter(JVirtualInvokeExpr.class::isInstance)
-            .map(JVirtualInvokeExpr.class::cast)
-            .findFirst()
-            .orElseThrow();
-    assertInstanceOf(StackLocal.class, equalsCall.getBase());
-  }
-
-  private static byte[] slotMergeClass() {
-    ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
-    writer.visit(
-        Opcodes.V1_8,
-        Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
-        "SlotMerge",
-        null,
-        "java/lang/Object",
-        null);
-
-    MethodVisitor method =
-        writer.visitMethod(
-            Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
-            "evaluate",
-            "(ZLjava/lang/String;Ljava/lang/String;)Z",
-            null,
-            null);
+    var method = method("(ZLjava/lang/String;Ljava/lang/String;)Z");
     Label cacheMiss = new Label();
     Label merged = new Label();
-    method.visitCode();
     method.visitVarInsn(Opcodes.ILOAD, 0);
     method.visitJumpInsn(Opcodes.IFEQ, cacheMiss);
     method.visitVarInsn(Opcodes.ALOAD, 1);
@@ -309,9 +273,168 @@ public class LocalSlotIndexTest {
     method.visitMethodInsn(
         Opcodes.INVOKEVIRTUAL, "java/lang/String", "equals", "(Ljava/lang/Object;)Z", false);
     method.visitInsn(Opcodes.IRETURN);
-    method.visitMaxs(0, 0);
-    method.visitEnd();
+
+    for (Body body : convert(directory, method)) {
+      var call = invocation(body, JVirtualInvokeExpr.class);
+      Local receiver = ((JVirtualInvokeExpr) call.getRightOp()).getBase();
+      assertInstanceOf(StackLocal.class, receiver);
+      assertEquals(
+          Set.of(body.getParameterLocal(1), new StringConstant("fresh", receiver.getType())),
+          sources(body, call, receiver));
+    }
+  }
+
+  @Test
+  void laterStoreOfDuplicateStaysAfterInterveningWrite(@TempDir Path directory) throws IOException {
+    checkStoreOrder(
+        directory, Type.INT_TYPE, Opcodes.ICONST_1, Opcodes.ICONST_2, IntConstant.getInstance(1));
+    checkStoreOrder(
+        directory, Type.LONG_TYPE, Opcodes.LCONST_1, Opcodes.LCONST_0, LongConstant.getInstance(1));
+    checkStoreOrder(
+        directory,
+        Type.DOUBLE_TYPE,
+        Opcodes.DCONST_1,
+        Opcodes.DCONST_0,
+        DoubleConstant.getInstance(1));
+  }
+
+  private static void checkStoreOrder(
+      Path directory, Type type, int first, int second, Value expected) throws IOException {
+    var method = method("()" + type.getDescriptor());
+    int slot = type.getSize();
+    method.visitInsn(first);
+    method.visitInsn(slot == 1 ? Opcodes.DUP : Opcodes.DUP2);
+    method.visitVarInsn(type.getOpcode(Opcodes.ISTORE), 0);
+    method.visitInsn(second);
+    method.visitVarInsn(type.getOpcode(Opcodes.ISTORE), slot);
+    method.visitVarInsn(type.getOpcode(Opcodes.ISTORE), slot);
+    method.visitVarInsn(type.getOpcode(Opcodes.ILOAD), slot);
+    method.visitInsn(type.getOpcode(Opcodes.IRETURN));
+    for (Body body : convert(directory, method)) {
+      assertEquals(Set.of(expected), returnSources(body));
+    }
+  }
+
+  @Test
+  void laterStoreOfDuplicatedParameterPreservesOrder(@TempDir Path directory) throws IOException {
+    var method = method("(I)I");
+    method.visitVarInsn(Opcodes.ILOAD, 0);
+    method.visitInsn(Opcodes.DUP);
+    method.visitVarInsn(Opcodes.ISTORE, 1);
+    method.visitInsn(Opcodes.ICONST_2);
+    method.visitVarInsn(Opcodes.ISTORE, 2);
+    method.visitVarInsn(Opcodes.ISTORE, 2);
+    method.visitVarInsn(Opcodes.ILOAD, 2);
+    method.visitInsn(Opcodes.IRETURN);
+    for (Body body : convert(directory, method)) {
+      assertEquals(Set.of(body.getParameterLocal(0)), returnSources(body));
+    }
+  }
+
+  @Test
+  void duplicateSurvivesSlotOverwrite(@TempDir Path directory) throws IOException {
+    var method = method("()I");
+    method.visitInsn(Opcodes.ICONST_1);
+    method.visitInsn(Opcodes.DUP);
+    method.visitVarInsn(Opcodes.ISTORE, 0);
+    method.visitInsn(Opcodes.ICONST_2);
+    method.visitVarInsn(Opcodes.ISTORE, 0);
+    method.visitInsn(Opcodes.IRETURN);
+    for (Body body : convert(directory, method)) {
+      assertEquals(Set.of(IntConstant.getInstance(1)), returnSources(body));
+    }
+  }
+
+  @Test
+  void bothCopiesSurviveIncrement(@TempDir Path directory) throws IOException {
+    var method = method("()I");
+    method.visitInsn(Opcodes.ICONST_1);
+    method.visitInsn(Opcodes.DUP);
+    method.visitInsn(Opcodes.DUP);
+    method.visitVarInsn(Opcodes.ISTORE, 0);
+    method.visitIincInsn(0, 1);
+    method.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "compare", "(II)I", false);
+    method.visitInsn(Opcodes.IRETURN);
+    for (Body body : convert(directory, method)) {
+      var call = invocation(body, JStaticInvokeExpr.class);
+      for (var arg : ((JStaticInvokeExpr) call.getRightOp()).getArgs()) {
+        assertEquals(Set.of(IntConstant.getInstance(1)), sources(body, call, arg));
+      }
+    }
+  }
+
+  @Test
+  void immediateArgumentReusesSlotAndEvaluatesCallOnce(@TempDir Path directory) throws IOException {
+    var method = method("(Ljava/util/concurrent/atomic/AtomicInteger;)I");
+    method.visitVarInsn(Opcodes.ALOAD, 0);
+    method.visitMethodInsn(
+        Opcodes.INVOKEVIRTUAL,
+        "java/util/concurrent/atomic/AtomicInteger",
+        "getAndIncrement",
+        "()I",
+        false);
+    method.visitInsn(Opcodes.DUP);
+    method.visitVarInsn(Opcodes.ISTORE, 1);
+    method.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "abs", "(I)I", false);
+    method.visitInsn(Opcodes.IRETURN);
+    for (Body body : convert(directory, method)) {
+      var producer = invocation(body, JVirtualInvokeExpr.class);
+      assertEquals(1, assertInstanceOf(SlotLocal.class, producer.getLeftOp()).getSlotIndex());
+      var call = (JStaticInvokeExpr) invocation(body, JStaticInvokeExpr.class).getRightOp();
+      assertSame(producer.getLeftOp(), call.getArg(0));
+      assertEquals(2, body.getStmts().stream().filter(JAssignStmt.class::isInstance).count());
+    }
+  }
+
+  private static JAssignStmt invocation(Body body, Class<? extends AbstractInvokeExpr> kind) {
+    return body.getStmts().stream()
+        .filter(JAssignStmt.class::isInstance)
+        .map(JAssignStmt.class::cast)
+        .filter(s -> kind.isInstance(s.getRightOp()))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  private static Set<Value> returnSources(Body body) {
+    var stmts = body.getStmts();
+    var ret = assertInstanceOf(JReturnStmt.class, stmts.get(stmts.size() - 1));
+    return sources(body, ret, ret.getOp());
+  }
+
+  // Follow copies back to parameters or constants, regardless of local names or copy propagation.
+  private static Set<Value> sources(Body body, Stmt use, Value value) {
+    if (!(value instanceof Local local)) return Set.of(value);
+    Set<Value> result = new HashSet<>();
+    for (Stmt def : local.getDefsForLocalUse(body.getControlFlowGraph(), use)) {
+      if (def instanceof JAssignStmt assign) {
+        result.addAll(sources(body, assign, assign.getRightOp()));
+      } else {
+        result.add(local);
+      }
+    }
+    return result;
+  }
+
+  private static MethodNode method(String descriptor) {
+    return new MethodNode(
+        Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "evaluate", descriptor, null, null);
+  }
+
+  private static List<Body> convert(Path directory, MethodNode method) throws IOException {
+    var writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+    writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "SlotMerge", null, "java/lang/Object", null);
+    method.accept(writer);
     writer.visitEnd();
-    return writer.toByteArray();
+    Files.write(directory.resolve("SlotMerge.class"), writer.toByteArray());
+    var raw =
+        new JavaClassPathAnalysisInputLocation(
+            directory.toString(), SourceType.Application, List.of());
+    var defaults = new JavaClassPathAnalysisInputLocation(directory.toString());
+    return List.of(new JavaView(raw), new JavaView(defaults)).stream()
+        .map(
+            view ->
+                view.getClass(view.getIdentifierFactory().getClassType("SlotMerge")).orElseThrow())
+        .map(clazz -> clazz.getMethods().iterator().next().getBody())
+        .toList();
   }
 }
