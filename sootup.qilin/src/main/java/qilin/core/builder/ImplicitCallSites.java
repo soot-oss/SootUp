@@ -34,6 +34,7 @@ import sootup.callgraph.MethodLookup;
 import sootup.callgraph.implicit.CallTargets;
 import sootup.callgraph.implicit.ImplicitCallContext;
 import sootup.callgraph.implicit.ImplicitCallModel;
+import sootup.core.jimple.basic.EquivKey;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
 import sootup.core.jimple.common.expr.JInterfaceInvokeExpr;
@@ -82,8 +83,8 @@ public class ImplicitCallSites {
     final Set<ContextMethod> contexts = new LinkedHashSet<>();
     Set<MethodSignature> targets;
 
-    /** Synthetic statements by the text of their invocation; invocations equal by identity only */
-    final Map<String, InvokableStmt> invokes = new LinkedHashMap<>();
+    /** Synthetic statements by their invocation, compared by Jimple equivalence */
+    final Map<EquivKey<AbstractInstanceInvokeExpr>, InvokableStmt> invokes = new LinkedHashMap<>();
 
     Site(Body body) {
       this.body = body;
@@ -182,7 +183,7 @@ public class ImplicitCallSites {
     List<InvokableStmt> added = new ArrayList<>();
     for (AbstractInstanceInvokeExpr invoke : invokes) {
       site.invokes.computeIfAbsent(
-          invoke.toString(),
+          new EquivKey<>(invoke),
           k -> {
             InvokableStmt synthetic = new JInvokeStmt(invoke, stmt.getPositionInfo());
             causes.put(synthetic, stmt);

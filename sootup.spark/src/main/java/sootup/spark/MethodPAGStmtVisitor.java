@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
@@ -49,13 +48,12 @@ import sootup.core.jimple.common.expr.JDynamicInvokeExpr;
 import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
 import sootup.core.jimple.common.expr.JSpecialInvokeExpr;
 import sootup.core.jimple.common.expr.JStaticInvokeExpr;
-import sootup.core.jimple.common.ref.JParameterRef;
-import sootup.core.jimple.common.ref.JThisRef;
+import sootup.core.jimple.common.ref.JCaughtExceptionRef;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
-import sootup.core.jimple.common.stmt.JReturnStmt;
+import sootup.core.jimple.common.stmt.JThrowStmt;
 import sootup.core.jimple.visitor.AbstractStmtVisitor;
 import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
@@ -63,6 +61,7 @@ import sootup.core.signatures.MethodSignature;
 import sootup.core.views.View;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.LambdaAllocationNode;
+import sootup.spark.node.ValueToNodeConversionVisitor;
 
 @Slf4j
 @Builder
@@ -105,7 +104,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   /** Bag of OTF-only collaborators; null in CHA mode. */
   public record OtfContext(
       IncrementalPointsToAnalysis propagator,
-      java.util.Deque<MethodSignature> worklist,
+      OnTheFlyCallGraph callGraph,
       List<PendingVirtualCall> otfPendingVirtualCalls,
       MethodLookup methodLookup) {}
 
@@ -150,6 +149,28 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   public void caseInvokeStmt(JInvokeStmt stmt) {
     handleInvokeExpr(
         stmt.asInvokableStmt().getInvokeExpr().get(), Optional.empty(), stmt.asInvokableStmt());
+  }
+
+  /** {@code e := @caughtexception}: the handler receives the thrown exceptions. */
+  @Override
+  public void caseIdentityStmt(JIdentityStmt stmt) {
+    if (stmt.getRightOp() instanceof JCaughtExceptionRef) {
+      val left = nodeFactory.createNode(stmt.getLeftOp(), methodSignature);
+      val thrown = nodeFactory.createNode(stmt.getRightOp(), methodSignature);
+      if (left.isPresent() && thrown.isPresent()) {
+        addPagEdge(thrown.get(), left.get());
+      }
+    }
+  }
+
+  /** {@code throw e}: the exception may reach any handler. */
+  @Override
+  public void caseThrowStmt(JThrowStmt stmt) {
+    val thrown = nodeFactory.createNode(stmt.getOp(), methodSignature);
+    if (thrown.isPresent()) {
+      addPagEdge(
+          thrown.get(), ValueToNodeConversionVisitor.thrownExceptions(view.getIdentifierFactory()));
+    }
   }
 
   /** Routes a PAG edge through the propagator when running OTF, plain PAG otherwise. */
@@ -219,6 +240,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   private void handleInvokeExprOtf(
       AbstractInvokeExpr expr, Optional<Value> lhs, InvokableStmt stmt) {
+    if (!otfContext.callGraph().resolves(methodSignature, stmt)) {
+      // the CallResolver excludes the calls of the statement
+      return;
+    }
     if (expr instanceof JStaticInvokeExpr || expr instanceof JSpecialInvokeExpr) {
       // The reference can name a subclass of the declaring class, e.g. Sub.staticMethod() or
       // super.inherited(). Resolving it is enough: there is no receiver to select on, and a super
@@ -229,9 +254,10 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
               .find(expr.getMethodSignature())
               .map(SootMethod::getSignature)
               .orElse(expr.getMethodSignature());
-      installCallEdges(expr, lhs, targetSig);
       // Record direct call edge in the OTF call graph and enqueue the target.
-      addOtfCallEdge(targetSig, stmt);
+      if (addOtfCallEdge(targetSig, stmt)) {
+        installCallEdges(expr, lhs, targetSig);
+      }
       return;
     }
     if (expr instanceof JDynamicInvokeExpr dynamicInvokeExpr) {
@@ -255,15 +281,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
         .add(new PendingVirtualCall(methodSignature, expr, lhs, stmt));
   }
 
-  private void addOtfCallEdge(MethodSignature targetSig, InvokableStmt stmt) {
-    if (!(callGraph instanceof sootup.callgraph.MutableCallGraph mcg)) return;
-    if (!mcg.containsMethod(targetSig)) {
-      mcg.addMethod(targetSig);
-      otfContext.worklist().add(targetSig);
-    }
-    if (!mcg.containsCall(methodSignature, targetSig, stmt)) {
-      mcg.addCall(methodSignature, targetSig, stmt);
-    }
+  /** Adds the call to the OTF call graph; returns whether it is in the call graph */
+  private boolean addOtfCallEdge(MethodSignature targetSig, InvokableStmt stmt) {
+    return otfContext.callGraph().addCall(new CallGraph.Call(methodSignature, targetSig, stmt));
   }
 
   /**
@@ -280,13 +300,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
     if (expr instanceof AbstractInstanceInvokeExpr instanceExpr) {
       val baseNode = nodeFactory.createNode(instanceExpr.getBase(), methodSignature);
-      val thisLocal =
-          body(sootMethod).getStmts().stream()
-              .filter(s -> s instanceof JIdentityStmt)
-              .map(s -> (JIdentityStmt) s)
-              .filter(s -> s.getRightOp() instanceof JThisRef)
-              .map(JIdentityStmt::getLeftOp)
-              .findFirst();
+      val thisLocal = Optional.ofNullable(body(sootMethod).getThisLocal());
       if (baseNode.isPresent() && thisLocal.isPresent()) {
         val thisNode = nodeFactory.createNode(thisLocal.get(), targetMethodSig);
         thisNode.ifPresent(node -> addPagEdge(baseNode.get(), node));
@@ -295,31 +309,22 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
     for (int i = 0; i < expr.getArgCount(); i++) {
       val argNode = nodeFactory.createNode(expr.getArg(i), methodSignature);
-      final int index = i;
-      val paramLocal =
-          body(sootMethod).getStmts().stream()
-              .filter(s -> s instanceof JIdentityStmt)
-              .map(s -> (JIdentityStmt) s)
-              .filter(s -> s.getRightOp() instanceof JParameterRef)
-              .filter(s -> ((JParameterRef) s.getRightOp()).getIndex() == index)
-              .map(JIdentityStmt::getLeftOp)
-              .findFirst();
-      if (argNode.isPresent() && paramLocal.isPresent()) {
-        val paramNode = nodeFactory.createNode(paramLocal.get(), targetMethodSig);
-        paramNode.ifPresent(node -> addPagEdge(argNode.get(), node));
+      val paramNode =
+          nodeFactory.createNode(body(sootMethod).getParameterLocal(i), targetMethodSig);
+      if (argNode.isPresent() && paramNode.isPresent()) {
+        addPagEdge(argNode.get(), paramNode.get());
       }
     }
 
     lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
         .ifPresent(
             lhsNode ->
-                body(sootMethod).getStmts().stream()
-                    .filter(s -> s instanceof JReturnStmt)
-                    .map(s -> (JReturnStmt) s)
+                body(sootMethod)
+                    .getReturnValues()
                     .forEach(
-                        returnStmt ->
+                        returned ->
                             nodeFactory
-                                .createNode(returnStmt.getOp(), targetMethodSig)
+                                .createNode(returned, targetMethodSig)
                                 .ifPresent(retOpNode -> addPagEdge(retOpNode, lhsNode))));
   }
 
@@ -365,17 +370,19 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
     lhsNode.ifPresent(
         node ->
-            targetBody.getStmts().stream()
-                .filter(s -> s instanceof JReturnStmt)
-                .map(s -> (JReturnStmt) s)
+            targetBody
+                .getReturnValues()
                 .forEach(
-                    returnStmt ->
+                    returned ->
                         nodeFactory
-                            .createNode(returnStmt.getOp(), targetMethodSig)
+                            .createNode(returned, targetMethodSig)
                             .ifPresent(retOpNode -> addPagEdge(retOpNode, node))));
   }
 
-  /** The object {@code fo} creates, one per creation site. */
+  /**
+   * The object {@code fo} creates, one per creation site. Its site is its identity, which {@code
+   * typesForSites} must not drop: all lambdas of an interface have the same type.
+   */
   private LambdaAllocationNode lambdaAllocation(FunctionalObject fo) {
     return LambdaAllocationNode.builder()
         .type(fo.functionalInterface())
@@ -415,17 +422,8 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   /** The local holding parameter {@code index}, or the receiver for {@code RECEIVER}. */
   private static Optional<Local> parameterLocal(Body body, int index) {
     return index == DynamicInvokeTarget.RECEIVER
-        ? identityLocal(body, ref -> ref instanceof JThisRef)
-        : identityLocal(body, ref -> ref instanceof JParameterRef p && p.getIndex() == index);
-  }
-
-  private static Optional<Local> identityLocal(Body body, Predicate<Value> rightOp) {
-    return body.getStmts().stream()
-        .filter(s -> s instanceof JIdentityStmt)
-        .map(s -> (JIdentityStmt) s)
-        .filter(s -> rightOp.test(s.getRightOp()))
-        .map(JIdentityStmt::getLeftOp)
-        .findFirst();
+        ? Optional.ofNullable(body.getThisLocal())
+        : Optional.of(body.getParameterLocal(index));
   }
 
   private Body body(SootMethod method) {

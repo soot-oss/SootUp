@@ -19,6 +19,6 @@ jobs:
       pull-requests: write
     steps:
       - name: Auto approve Dependabot PR
-        uses: secure-software-engineering/actions/dependabot@12f3bf412cf580fc1da1b9b1bc95ffea39ec486a # develop
+        uses: secure-software-engineering/actions/dependabot@a7685735dc42973727da4607945f17d0505566d9 # develop
         with:
           token: ${{ secrets.AUTO_MERGE_PAT }}
