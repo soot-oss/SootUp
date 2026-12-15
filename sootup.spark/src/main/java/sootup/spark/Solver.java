@@ -305,12 +305,7 @@ class Solver {
       if (lhsNode.isEmpty() || !returnedObjectSites.add(site)) {
         continue;
       }
-      AllocationNode object =
-          AllocationNode.builder()
-              .type(type)
-              .containingMethodSig(method)
-              .allocationSite(site)
-              .build();
+      AllocationNode object = nodeFactory.allocation(type, method, site);
       if (incrementalAnalysis != null) {
         incrementalAnalysis.addEdge(object, lhsNode.get());
       } else {
