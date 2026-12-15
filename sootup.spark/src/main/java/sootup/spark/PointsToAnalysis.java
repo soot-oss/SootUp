@@ -24,6 +24,7 @@ package sootup.spark;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -71,6 +72,9 @@ public class PointsToAnalysis {
 
   /** Created when it is asked for */
   private Map<Node, Set<AllocationNode>> pointsTo;
+
+  /** Created when it is asked for */
+  private FlowExplainer explainer;
 
   private PointsToAnalysis(Solver solver) {
     this.solver = solver;
@@ -165,6 +169,56 @@ public class PointsToAnalysis {
       pointsTo = solution.pointsTo(solver.getSparkOptions().isSimplifySccs());
     }
     return pointsTo;
+  }
+
+  /**
+   * Describes what {@code value} points to within {@code containingMethodSig}, for debugging: a
+   * text with one line per object of {@link #reachingObjects(Value, MethodSignature)}.
+   */
+  public String describe(@NonNull Value value, @NonNull MethodSignature containingMethodSig) {
+    Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);
+    if (node.isEmpty()) {
+      return value + " is not modeled";
+    }
+    Set<AllocationNode> objects = reachingObjectsOfNode(node.get());
+    StringBuilder text = new StringBuilder(FlowExplainer.describe(node.get()));
+    text.append(" points to ").append(objects.size()).append(" object(s)");
+    for (AllocationNode object : objects) {
+      text.append("\n  ").append(FlowExplainer.describe(object));
+    }
+    return text.toString();
+  }
+
+  /**
+   * Explains why {@code value} may point to {@code object} within {@code containingMethodSig}, for
+   * debugging: the steps that bring the object from where it is created to the value. If there are
+   * several ways, this is a shortest one. A {@link FlowStep} can be printed.
+   *
+   * <p>This has no influence on the cost of the analysis, as the steps are only searched when they
+   * are asked for. The first call indexes the whole PAG.
+   *
+   * @param object one of {@link #reachingObjects(Value, MethodSignature)}
+   * @return the steps, which are none for an allocation expression or a constant itself, or empty
+   *     if the value does not point to the object
+   */
+  public Optional<List<FlowStep>> explain(
+      @NonNull Value value,
+      @NonNull MethodSignature containingMethodSig,
+      @NonNull AllocationNode object) {
+    return nodeFactory
+        .createNode(value, containingMethodSig)
+        .flatMap(node -> explainNode(node, object));
+  }
+
+  /** As {@link #explain}, for a node of the PAG */
+  Optional<List<FlowStep>> explainNode(@NonNull Node node, @NonNull AllocationNode object) {
+    if (node instanceof AllocationNode) {
+      return node.equals(object) ? Optional.of(List.of()) : Optional.empty();
+    }
+    if (explainer == null) {
+      explainer = new FlowExplainer(solver);
+    }
+    return explainer.explain(node, object);
   }
 
   private Set<AllocationNode> reachingObjectsOfNode(Node node) {

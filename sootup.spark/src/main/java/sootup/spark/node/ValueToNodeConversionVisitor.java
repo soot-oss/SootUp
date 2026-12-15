@@ -569,7 +569,14 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseStringConstant(@NonNull StringConstant constant) {
-    this.node = allocation(constant.getType());
+    AllocationNode object = allocation(constant.getType());
+    this.node =
+        StringAllocationNode.builder()
+            .type(object.getType())
+            .containingMethodSig(object.getContainingMethodSig())
+            .allocationSite(object.getAllocationSite())
+            .constant(constant)
+            .build();
   }
 
   @Override

@@ -69,6 +69,22 @@ public class PAG {
     return options;
   }
 
+  /** Receives the edges of the graph with the numbers of their nodes, see {@link #forEachEdge}. */
+  @FunctionalInterface
+  interface EdgeConsumer {
+    void accept(int source, int target, EdgeType type);
+  }
+
+  /** Gives all edges in the order in which they were added. */
+  void forEachEdge(@NonNull EdgeConsumer consumer) {
+    for (int i = 0; i < edges.size(); i += 2) {
+      int source = edges.get(i);
+      int target = edges.get(i + 1);
+      consumer.accept(
+          source, target, EdgeType.values()[edgeTypes.get(LongIntMap.pair(source, target))]);
+    }
+  }
+
   /**
    * The nodes that have edges, and the edges, as a graph. Changing the graph does not change the
    * PAG.

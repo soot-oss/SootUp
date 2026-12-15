@@ -242,6 +242,21 @@ public class IncrementalPointsToAnalysis {
     return result;
   }
 
+  /** Whether the field of the object {@code base} points to the object {@code object} */
+  boolean fieldPointsTo(int base, @NonNull FieldSignature field, int object) {
+    Integer fieldNumber = fieldNumbers.get(field);
+    int cell = fieldNumber == null ? NONE : solver.cellIfPresent(base, fieldNumber);
+    return cell >= 0 && solver.pointsTo(cell).contains(object);
+  }
+
+  /**
+   * Whether the edge between the nodes with the numbers was added by {@link #addReceiverEdge} and
+   * is no assignment as well, i.e. it does not pass on all objects
+   */
+  boolean isReceiverEdge(int source, int target) {
+    return receiverEdges.get(LongIntMap.pair(source, target)) == 1;
+  }
+
   @NonNull Set<AllocationNode> view(@NonNull ObjectSet objects) {
     return new ObjectSetView(objects, this);
   }

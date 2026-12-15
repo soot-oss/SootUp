@@ -102,8 +102,23 @@ To get the points-to analysis as well as the call graph, use `Spark.builder()`:
 | `reachingTypes(value, method)` | the run-time types of those objects |
 | `aliases(value, method)` | the PAG nodes that may point to a common object |
 | `getPointsToMap()` | the raw PAG node → allocation sites map, for debugging |
+| `describe(value, method)` | a readable text with the objects `value` may point to, for debugging |
+| `explain(value, method, object)` | the steps that bring `object` from where it is created to `value`, for debugging |
 
 `spark.getPag()` gives access to the pointer assignment graph itself. `PAGVisualizer` can render it.
+
+### Why does a variable point to an object?
+
+`explain` gives a shortest way of the object to the variable as a list of `FlowStep`s. Each is an edge of
+the pointer assignment graph:
+
+```java
+--8<-- "sootup.examples/src/test/java/sootup/examples/callgraph/SparkCallGraphTest.java:explain"
+```
+
+If the object passes through a field, there is one step for the store and one for the load, and both
+name the object that has the field. The steps are only searched when you ask for them, so they don't make
+the analysis slower.
 
 ### Objects
 

@@ -585,8 +585,7 @@ class Solver {
    * Resolves a virtual / interface call given the runtime type of the receiver and the static type
    * of the receiver local, which the receiver must fit.
    */
-  private Optional<MethodSignature> dispatch(
-      Type allocType, Type declaredType, MethodSignature calledSig) {
+  Optional<MethodSignature> dispatch(Type allocType, Type declaredType, MethodSignature calledSig) {
     if (allocType instanceof ArrayType) {
       // an array runs the methods of java.lang.Object
       allocType = view.getIdentifierFactory().getClassType("java.lang.Object");
