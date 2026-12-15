@@ -47,9 +47,9 @@ analyses, see [Qilin](qilin.md).
     --8<-- "sootup.examples/src/test/java/sootup/examples/callgraph/SparkCallGraphTest.java:cha-seeded"
     ```
 
-With CHA seeding, the shared `callResolver`, `virtualCallResolver` and `seedEntryPointClinits` settings
-configure the CHA graph. In on-the-fly mode they are not used, and Spark currently doesn't model
-`<clinit>` calls at all. `reflectionModel` and `dynamicInvokeResolver` apply in both modes.
+The shared settings `callResolver`, `virtualCallResolver`, `seedEntryPointClinits`, `reflectionModel`
+and `dynamicInvokeResolver` apply in both modes: with CHA seeding, they configure the CHA graph; on the
+fly, they configure the call graph that grows.
 
 ## `SparkOptions`
 
@@ -65,7 +65,7 @@ Every option, with its default:
 | `ignoreBaseObjects` | `false` | Field-based analysis: `a.f` and `b.f` are the same node, no matter what `a` and `b` point to. Cheaper, less precise |
 | `typesForSites` | `false` | One abstract object per *type* instead of per `new` statement. Smaller points-to sets, less precise |
 | `simpleEdgesBidirectional` | `false` | Make assignment edges bidirectional, which turns the analysis into a unification-based (Steensgaard-style) one. Cheaper, much less precise |
-| `simplifySccs` | `false` | Propagate the points-to set of each cycle of assignments (a strongly connected component of the pointer assignment graph) once, for all its variables, like Soot's `simplify-sccs`. Faster, same results. Only without `onFlyCallGraph` |
+| `simplifySccs` | `false` | Let the variables of a cycle of assignments (a strongly connected component of the pointer assignment graph) share one set in `getPointsToMap()`. Spark propagates the points-to set of a cycle only once in any case, so unlike Soot's `simplify-sccs`, this doesn't make it faster |
 | `parmsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model parameters as field-reference nodes |
 | `returnsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model return values as field-reference nodes |
 | `mergeStringBuffer` | `true` | *Not implemented yet, no effect.* In Soot: one abstract object for all `StringBuffer`/`StringBuilder` allocations |
@@ -104,6 +104,19 @@ To get the points-to analysis as well as the call graph, use `Spark.builder()`:
 | `getPointsToMap()` | the raw PAG node → allocation sites map, for debugging |
 
 `spark.getPag()` gives access to the pointer assignment graph itself. `PAGVisualizer` can render it.
+
+### Objects
+
+An abstract object stands for all run-time objects of one allocation site: a `new` expression, a lambda
+or method reference, or a constant. Equal constants are the same object, wherever they occur, as in Java:
+all occurrences of `"a"` are one object, and so are all occurrences of `A.class`. Their methods are
+called like those of other objects, e.g. `A.class.cast(o)`.
+
+Variables only hold objects that fit their declared type. If a supertype of an object's class is not in
+the view, Spark assumes that the object fits, unless the classes that are known rule it out.
+
+On the fly, only those objects reach `this` of a method that really run the method: if the receiver of
+`x.m()` may be an `A`, or a `B` that overrides `m()`, the `B` doesn't become `this` in `A.m()`.
 
 ### Using your own call graph
 

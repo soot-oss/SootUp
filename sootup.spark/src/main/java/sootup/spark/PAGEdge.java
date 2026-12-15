@@ -39,6 +39,10 @@ public class PAGEdge {
 
   private final EdgeType edgeType;
 
+  static PAGEdge of(EdgeType edgeType) {
+    return new PAGEdge(edgeType);
+  }
+
   public static PAGEdge allocation() {
     return new PAGEdge(EdgeType.ALLOCATION);
   }

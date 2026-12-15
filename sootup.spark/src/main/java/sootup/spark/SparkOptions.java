@@ -60,9 +60,10 @@ public class SparkOptions {
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 
   /**
-   * Propagates the points-to set of each cycle of assignments once, for all its variables, like
-   * Soot's {@code simplify-sccs}. The results stay the same. As in Soot, only without {@code
-   * onFlyCallGraph}.
+   * Lets the variables of each cycle of assignments share one set in {@link
+   * PointsToAnalysis#getPointsToMap()}. The results stay the same. Unlike with Soot's {@code
+   * simplify-sccs}, the analysis is not faster, as it always propagates the points-to set of a
+   * cycle only once.
    */
   @Builder.Default boolean simplifySccs = false;
 
@@ -71,9 +72,9 @@ public class SparkOptions {
    * {@code types-for-invoke}. {@code Method.invoke} calls the public instance methods of the
    * receiver objects' types whose parameters fit the argument array, {@code Class.newInstance}
    * instantiates the classes whose {@code Class} objects reach it, and the {@code Class} objects of
-   * class constants, {@code Class.forName} with a constant name and {@code Object.getClass} are
-   * tracked. Without {@code onFlyCallGraph}, the call graph is complete before the points-to
-   * analysis runs, so this option has no effect.
+   * {@code Class.forName} with a constant name and {@code Object.getClass} are tracked, like those
+   * of class constants always are. Without {@code onFlyCallGraph}, the call graph is complete
+   * before the points-to analysis runs, so this option has no effect.
    */
   @Builder.Default boolean typesForInvoke = false;
 

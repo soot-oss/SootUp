@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
@@ -188,7 +189,7 @@ public class TypesForInvokeTest {
   }
 
   @Test
-  public void classObjectsAreOnlyTrackedOnTheFly() {
+  public void classConstantsAreObjectsInEveryMode() {
     Local classLocal =
         SparkTestUtil.view.getMethod(mainSig).get().getBody().getStmts().stream()
             .filter(
@@ -205,14 +206,13 @@ public class TypesForInvokeTest {
             .sparkOptions(SparkOptions.builder().typesForInvoke(true).build())
             .build();
 
-    assertEquals(
-        Set.of(SparkTestUtil.idFactory.getClassType("java.lang.Class")),
-        spark(true).getPointsToAnalysis().reachingObjects(classLocal, mainSig).stream()
-            .map(AllocationNode::getType)
-            .collect(Collectors.toSet()));
-    assertTrue(
-        withCallGraph.getPointsToAnalysis().reachingObjects(classLocal, mainSig).isEmpty(),
-        "without onFlyCallGraph, no reflective call uses the Class objects");
+    for (Spark spark : List.of(spark(true), spark(false), withCallGraph)) {
+      assertEquals(
+          Set.of(SparkTestUtil.idFactory.getClassType("java.lang.Class")),
+          spark.getPointsToAnalysis().reachingObjects(classLocal, mainSig).stream()
+              .map(AllocationNode::getType)
+              .collect(Collectors.toSet()));
+    }
   }
 
   @Test

@@ -22,22 +22,13 @@ package sootup.spark;
  * #L%
  */
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.NonNull;
 import org.graph4j.Digraph;
-import org.graph4j.Edge;
-import org.graph4j.EdgeIterator;
 import sootup.core.jimple.common.Value;
 import sootup.core.model.MemberResolution;
 import sootup.core.model.SootField;
@@ -52,10 +43,10 @@ import sootup.spark.node.Node;
  * Client-facing pointer analysis API over a SPARK {@link PAG}.
  *
  * <p>Construct via {@link #fromSolver(Solver)}. The factory triggers {@link Solver#solve()} (if the
- * PAG has not yet been built) and then runs an Andersen-style fixed-point propagation over the
- * allocation, assignment, store, and load edges of the PAG. After construction the following
- * queries are supported, all keyed by Jimple {@link Value} (a local, field ref, parameter ref,
- * {@code this}, etc.) plus the {@link MethodSignature} of the method that contains the value:
+ * PAG has not yet been built) which computes an Andersen-style fixed point over the allocation,
+ * assignment, store, and load edges of the PAG. After construction the following queries are
+ * supported, all keyed by Jimple {@link Value} (a local, field ref, parameter ref, {@code this},
+ * etc.) plus the {@link MethodSignature} of the method that contains the value:
  *
  * <ul>
  *   <li>{@link #reachingObjects(Value, MethodSignature)} — the set of {@link AllocationNode}s the
@@ -76,50 +67,27 @@ public class PointsToAnalysis {
 
   private final Solver solver;
   private final NodeFactory nodeFactory;
-  private final Map<Node, Set<AllocationNode>> pointsTo = new HashMap<>();
-  private final Map<HeapKey, Set<AllocationNode>> heap = new HashMap<>();
+  private final IncrementalPointsToAnalysis solution;
 
-  /** Keeps out of the points-to sets the objects that a node's declared type cannot hold */
-  private final TypeFilter typeFilter;
-
-  /**
-   * With {@code SparkOptions#isSimplifySccs()}, the node that stands for each other node of its
-   * strongly connected component of assignment edges. A node that is not a key stands for itself.
-   */
-  private final Map<Node, Node> representatives = new HashMap<>();
+  /** Created when it is asked for */
+  private Map<Node, Set<AllocationNode>> pointsTo;
 
   private PointsToAnalysis(Solver solver) {
     this.solver = solver;
-    this.typeFilter = solver.getTypeFilter();
-    this.nodeFactory = new NodeFactory(solver.getSparkOptions(), solver.getView());
+    // the factory of the solver knows the objects of allocation expressions and constants
+    this.nodeFactory = solver.getNodeFactory();
+    this.solution = solver.getIncrementalAnalysis();
   }
 
   /**
    * Builds a {@code PointsToAnalysis} over the PAG of {@code solver}. If the PAG has not yet been
-   * built (i.e. has no vertices), {@link Solver#solve()} is invoked first.
-   *
-   * <p>In OTF mode the points-to and heap state has already been computed incrementally during
-   * solving, so we adopt it directly instead of re-running the batch fixed-point.
+   * built, {@link Solver#solve()} is invoked first.
    */
   static PointsToAnalysis fromSolver(@NonNull Solver solver) {
-    if (solver.getPag().getDelegate().numVertices() == 0) {
+    if (solver.getPag().nodeCount() == 0) {
       solver.solve();
     }
-    PointsToAnalysis pta = new PointsToAnalysis(solver);
-    if (solver.getSparkOptions().isOnFlyCallGraph() && solver.getIncrementalAnalysis() != null) {
-      pta.adoptFrom(solver.getIncrementalAnalysis());
-    } else {
-      pta.propagate();
-    }
-    return pta;
-  }
-
-  private void adoptFrom(IncrementalPointsToAnalysis ipta) {
-    pointsTo.putAll(ipta.getPointsTo());
-    for (Map.Entry<IncrementalPointsToAnalysis.HeapKey, Set<AllocationNode>> e :
-        ipta.getHeap().entrySet()) {
-      heap.put(new HeapKey(e.getKey().obj(), e.getKey().field()), e.getValue());
-    }
+    return new PointsToAnalysis(solver);
   }
 
   /**
@@ -156,16 +124,16 @@ public class PointsToAnalysis {
             .<FieldSignature>map(SootField::getSignature)
             .orElse(field);
     if (solver.getSparkOptions().isIgnoreBaseObjects()) {
-      return new LinkedHashSet<>(ptsOf(nodeFactory.globalField(declared)));
+      return solution.view(solution.pointsTo(nodeFactory.globalField(declared)));
     }
-    Set<AllocationNode> result = new LinkedHashSet<>();
+    ObjectSet numbers = new ObjectSet();
     for (AllocationNode o : objects) {
-      Set<AllocationNode> stored = heap.get(new HeapKey(o, declared));
-      if (stored != null) {
-        result.addAll(stored);
+      int number = solution.objectIfPresent(o);
+      if (number >= 0) {
+        numbers.add(number);
       }
     }
-    return result;
+    return solution.view(solution.pointsTo(numbers, declared));
   }
 
   /**
@@ -193,37 +161,41 @@ public class PointsToAnalysis {
    * needs to walk every PAG vertex; prefer the {@link Value}-based query methods for analysis.
    */
   public Map<Node, Set<AllocationNode>> getPointsToMap() {
-    return Collections.unmodifiableMap(pointsTo);
+    if (pointsTo == null) {
+      pointsTo = solution.pointsTo(solver.getSparkOptions().isSimplifySccs());
+    }
+    return pointsTo;
   }
 
   private Set<AllocationNode> reachingObjectsOfNode(Node node) {
+    return node instanceof AllocationNode a
+        ? Collections.singleton(a)
+        : solution.view(numberedObjects(node));
+  }
+
+  private ObjectSet numberedObjects(Node node) {
     if (node instanceof AllocationNode a) {
-      return Collections.singleton(a);
+      ObjectSet single = new ObjectSet();
+      int number = solution.objectIfPresent(a);
+      if (number >= 0) {
+        single.add(number);
+      }
+      return single;
     }
     if (node instanceof InstanceFieldRefNode ifr) {
-      Set<AllocationNode> bases = ptsOf(ifr.getBase());
-      if (bases.isEmpty()) return Collections.emptySet();
-      Set<AllocationNode> result = new LinkedHashSet<>();
-      for (AllocationNode o : bases) {
-        Set<AllocationNode> stored = heap.get(new HeapKey(o, ifr.getField()));
-        if (stored != null) result.addAll(stored);
-      }
-      return Collections.unmodifiableSet(result);
+      return solution.pointsTo(solution.pointsTo(ifr.getBase()), ifr.getField());
     }
-    return Collections.unmodifiableSet(ptsOf(node));
+    return solution.pointsTo(node);
   }
 
   private Set<Node> aliasesOfNode(Node node) {
-    Set<AllocationNode> targets = reachingObjectsOfNode(node);
+    ObjectSet targets = numberedObjects(node);
     if (targets.isEmpty()) return Collections.emptySet();
     Set<Node> result = new LinkedHashSet<>();
     Digraph<Node, PAGEdge> pagGraph = solver.getPag().getDelegate();
     for (int vIdx : pagGraph.vertices()) {
       Node candidate = pagGraph.getVertexLabel(vIdx);
-      if (candidate.equals(node)) continue;
-      Set<AllocationNode> candPts = reachingObjectsOfNode(candidate);
-      if (candPts.isEmpty()) continue;
-      if (!Collections.disjoint(targets, candPts)) {
+      if (!candidate.equals(node) && targets.intersects(numberedObjects(candidate))) {
         result.add(candidate);
       }
     }
@@ -231,203 +203,8 @@ public class PointsToAnalysis {
   }
 
   private Set<Type> reachingTypesOfNode(Node node) {
-    Set<AllocationNode> objects = reachingObjectsOfNode(node);
-    if (objects.isEmpty()) return Collections.emptySet();
     Set<Type> types = new LinkedHashSet<>();
-    for (AllocationNode o : objects) types.add(o.getType());
+    for (AllocationNode o : reachingObjectsOfNode(node)) types.add(o.getType());
     return Collections.unmodifiableSet(types);
-  }
-
-  private void propagate() {
-    Digraph<Node, PAGEdge> g = solver.getPag().getDelegate();
-    if (solver.getSparkOptions().isSimplifySccs()) {
-      collapseAssignmentCycles(g);
-    }
-
-    // Seed via ALLOCATION edges: pts(target) |= {source}
-    EdgeIterator<PAGEdge> seedIt = g.edgeIterator();
-    while (seedIt.hasNext()) {
-      Edge<PAGEdge> edge = seedIt.next();
-      PAGEdge e = edge.label();
-      if (e.getEdgeType() == PAGEdge.EdgeType.ALLOCATION
-          && g.getVertexLabel(edge.source()) instanceof AllocationNode a) {
-        addPts(g.getVertexLabel(edge.target()), a);
-      }
-    }
-
-    boolean changed = true;
-    while (changed) {
-      changed = false;
-      EdgeIterator<PAGEdge> it = g.edgeIterator();
-      while (it.hasNext()) {
-        Edge<PAGEdge> edge = it.next();
-        PAGEdge e = edge.label();
-        Node src = g.getVertexLabel(edge.source());
-        Node tgt = g.getVertexLabel(edge.target());
-        switch (e.getEdgeType()) {
-          case ASSIGNMENT -> {
-            if (!representative(src).equals(representative(tgt))) {
-              changed |= unionInto(tgt, ptsOf(src));
-            }
-          }
-          case STORE -> {
-            if (tgt instanceof InstanceFieldRefNode ifr) {
-              Set<AllocationNode> srcPts = ptsOf(src);
-              if (!srcPts.isEmpty()) {
-                for (AllocationNode o : ptsOf(ifr.getBase())) {
-                  changed |= unionIntoHeap(o, ifr.getField(), srcPts);
-                }
-              }
-            }
-          }
-          case LOAD -> {
-            if (src instanceof InstanceFieldRefNode ifr) {
-              // Snapshot: pts(ifr.getBase()) and pts(tgt) can be the same live set (e.g.
-              // "x = x.f"), and unionInto below grows pts(tgt), so iterating the map-backed
-              // set directly would throw ConcurrentModificationException.
-              for (AllocationNode o : new ArrayList<>(ptsOf(ifr.getBase()))) {
-                Set<AllocationNode> stored = heap.get(new HeapKey(o, ifr.getField()));
-                if (stored != null && !stored.isEmpty()) {
-                  changed |= unionInto(tgt, stored);
-                }
-              }
-            }
-          }
-          case ALLOCATION -> {
-            // already seeded
-          }
-        }
-      }
-    }
-    // every node of a collapsed component shares the set of its representative
-    representatives.forEach(
-        (node, representative) -> {
-          Set<AllocationNode> pts = pointsTo.get(representative);
-          if (pts != null) {
-            pointsTo.put(node, pts);
-          }
-        });
-  }
-
-  /**
-   * Lets one node stand for each strongly connected component of assignment edges, like Soot's
-   * {@code SCCCollapser}: the nodes of such a cycle always get the same points-to set, so it is
-   * propagated once instead of around the cycle. When points-to sets are filtered by type, only
-   * cycles of nodes of the same type are collapsed, as in Soot, so collapsing does not change any
-   * result.
-   */
-  private void collapseAssignmentCycles(Digraph<Node, PAGEdge> g) {
-    Map<Integer, List<Integer>> successors = new HashMap<>();
-    EdgeIterator<PAGEdge> it = g.edgeIterator();
-    while (it.hasNext()) {
-      Edge<PAGEdge> edge = it.next();
-      if (edge.label().getEdgeType() == PAGEdge.EdgeType.ASSIGNMENT
-          && edge.source() != edge.target()
-          // filtered sets are equal along a cycle only for nodes of the same type, as in Soot
-          && (!typeFilter.isEnabled()
-              || g.getVertexLabel(edge.source())
-                  .getType()
-                  .equals(g.getVertexLabel(edge.target()).getType()))) {
-        successors.computeIfAbsent(edge.source(), v -> new ArrayList<>()).add(edge.target());
-      }
-    }
-
-    // Tarjan's algorithm, with an explicit stack of (vertex, next successor) frames
-    Map<Integer, Integer> index = new HashMap<>();
-    Map<Integer, Integer> lowLink = new HashMap<>();
-    Deque<Integer> component = new ArrayDeque<>();
-    Set<Integer> onComponentStack = new HashSet<>();
-    Deque<int[]> frames = new ArrayDeque<>();
-    for (int root : successors.keySet()) {
-      if (index.containsKey(root)) {
-        continue;
-      }
-      frames.push(enter(root, index, lowLink, component, onComponentStack));
-      while (!frames.isEmpty()) {
-        int[] frame = frames.peek();
-        int v = frame[0];
-        List<Integer> out = successors.getOrDefault(v, List.of());
-        if (frame[1] < out.size()) {
-          int w = out.get(frame[1]++);
-          if (!index.containsKey(w)) {
-            frames.push(enter(w, index, lowLink, component, onComponentStack));
-          } else if (onComponentStack.contains(w)) {
-            lowLink.put(v, Math.min(lowLink.get(v), index.get(w)));
-          }
-          continue;
-        }
-        frames.pop();
-        if (!frames.isEmpty()) {
-          int parent = frames.peek()[0];
-          lowLink.put(parent, Math.min(lowLink.get(parent), lowLink.get(v)));
-        }
-        if (lowLink.get(v).equals(index.get(v))) {
-          Node representative = g.getVertexLabel(v);
-          int w;
-          do {
-            w = component.pop();
-            onComponentStack.remove(w);
-            if (w != v) {
-              representatives.put(g.getVertexLabel(w), representative);
-            }
-          } while (w != v);
-        }
-      }
-    }
-  }
-
-  private static int[] enter(
-      int v,
-      Map<Integer, Integer> index,
-      Map<Integer, Integer> lowLink,
-      Deque<Integer> component,
-      Set<Integer> onComponentStack) {
-    int number = index.size();
-    index.put(v, number);
-    lowLink.put(v, number);
-    component.push(v);
-    onComponentStack.add(v);
-    return new int[] {v, 0};
-  }
-
-  private Node representative(Node n) {
-    if (representatives.isEmpty()) {
-      // no cycles collapsed: each node stands for itself
-      return n;
-    }
-    return representatives.getOrDefault(n, n);
-  }
-
-  private Set<AllocationNode> ptsOf(Node n) {
-    Set<AllocationNode> s = pointsTo.get(representative(n));
-    return s == null ? Collections.emptySet() : s;
-  }
-
-  private boolean addPts(Node n, AllocationNode a) {
-    if (!typeFilter.canHold(n.getType(), a.getType())) return false;
-    return pointsTo.computeIfAbsent(representative(n), k -> new LinkedHashSet<>()).add(a);
-  }
-
-  private boolean unionInto(Node n, Set<AllocationNode> incoming) {
-    // with a type filter, the nodes that one stands for have its type
-    Set<AllocationNode> canBeHeld = typeFilter.filter(n.getType(), incoming);
-    if (canBeHeld.isEmpty()) return false;
-    return pointsTo
-        .computeIfAbsent(representative(n), k -> new LinkedHashSet<>())
-        .addAll(canBeHeld);
-  }
-
-  private boolean unionIntoHeap(
-      AllocationNode obj, FieldSignature f, Set<AllocationNode> incoming) {
-    Set<AllocationNode> canBeHeld = typeFilter.filterArrayElements(obj, f, incoming);
-    if (canBeHeld.isEmpty()) return false;
-    return heap.computeIfAbsent(new HeapKey(obj, f), k -> new LinkedHashSet<>()).addAll(canBeHeld);
-  }
-
-  private record HeapKey(AllocationNode obj, FieldSignature field) {
-    private HeapKey {
-      Objects.requireNonNull(obj);
-      Objects.requireNonNull(field);
-    }
   }
 }

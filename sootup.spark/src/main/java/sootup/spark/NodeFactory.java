@@ -24,6 +24,8 @@ package sootup.spark;
 
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +36,9 @@ import org.jspecify.annotations.Nullable;
 import sootup.core.IdentifierFactory;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
+import sootup.core.jimple.common.constant.StringConstant;
+import sootup.core.jimple.common.expr.JNewArrayExpr;
+import sootup.core.jimple.common.expr.JNewExpr;
 import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
@@ -59,6 +64,16 @@ public class NodeFactory {
   @NonNull MethodSignature globalScope;
 
   /**
+   * The objects of the allocation expressions that have been converted, so that converting an
+   * expression again gives the same object. They are compared by identity, as each occurrence of
+   * e.g. {@code new A()} creates its own objects.
+   */
+  @NonNull Map<Value, Node> allocations = new IdentityHashMap<>();
+
+  /** The objects of the string constants: equal constants are one object (JLS 3.10.5) */
+  @NonNull Map<StringConstant, Node> strings = new HashMap<>();
+
+  /**
    * Creates a node factory that resolves field references in the given view, so that all references
    * to a field share one field node, regardless of the class through which the field is accessed.
    */
@@ -82,18 +97,32 @@ public class NodeFactory {
   }
 
   /**
-   * creates a PAG node for a given Jimple value
+   * Creates a PAG node for a given Jimple value. An allocation expression and a string constant are
+   * always converted to the same object, however often they are converted: e.g. a constant argument
+   * of a call with several targets is one object, and it can be queried.
    *
    * @param value a jimple value, typically a local, field ref, or an allocation expression
    * @return a PAG node
    */
   @NonNull
   public Optional<Node> createNode(@NonNull Value value, MethodSignature containingMethodSig) {
+    if (value instanceof StringConstant constant) {
+      return Optional.of(strings.computeIfAbsent(constant, c -> convert(c, containingMethodSig)));
+    }
+    if (value instanceof JNewExpr
+        || value instanceof JNewArrayExpr
+        || value instanceof JNewMultiArrayExpr) {
+      return Optional.of(allocations.computeIfAbsent(value, v -> convert(v, containingMethodSig)));
+    }
+    return Optional.ofNullable(convert(value, containingMethodSig));
+  }
+
+  private @Nullable Node convert(Value value, MethodSignature containingMethodSig) {
     ValueToNodeConversionVisitor visitor =
         new ValueToNodeConversionVisitor(
             containingMethodSig, sparkOptions, identifierFactory, view);
     value.accept(visitor);
-    return visitor.getResult();
+    return visitor.getResult().orElse(null);
   }
 
   /**

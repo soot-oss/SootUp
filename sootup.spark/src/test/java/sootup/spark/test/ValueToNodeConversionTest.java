@@ -201,7 +201,10 @@ class ValueToNodeConversionTest {
   void testClassConstantToNodeConversion() {
     val classConstant = JavaJimple.newClassConstant(aType.toString(), identifierFactory);
     val node = nodeFactory.createNode(classConstant, methodSig);
-    assertTrue(node.isEmpty());
+    // methods can be called on it, so it is an object
+    assertTrue(node.isPresent());
+    assertTrue(node.get() instanceof AllocationNode);
+    assertEquals(identifierFactory.getClassType("java.lang.Class"), node.get().getType());
   }
 
   @Test
