@@ -35,10 +35,15 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import org.graph4j.Digraph;
 import org.graph4j.Edge;
 import org.graph4j.EdgeIterator;
 import sootup.core.jimple.common.Value;
+import sootup.core.jimple.common.constant.StringConstant;
+import sootup.core.jimple.common.expr.JNewArrayExpr;
+import sootup.core.jimple.common.expr.JNewExpr;
+import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
 import sootup.core.model.MemberResolution;
 import sootup.core.model.SootField;
 import sootup.core.signatures.FieldSignature;
@@ -72,6 +77,7 @@ import sootup.spark.node.Node;
  * empty result. The raw PAG-level points-to map is also exposed via {@link #getPointsToMap()} for
  * diagnostic purposes.
  */
+@Slf4j
 public class PointsToAnalysis {
 
   private final Solver solver;
@@ -126,13 +132,15 @@ public class PointsToAnalysis {
    * Returns the set of allocation sites that {@code value} may point to within {@code
    * containingMethodSig}.
    *
-   * <p>For an allocation expression the result is the singleton containing that allocation. For an
-   * instance field reference {@code b.f} the result is the union of {@code heap[o, f]} over each
-   * {@code o} in {@code reachingObjects(b)}. Values not modeled by the PAG yield an empty set.
+   * <p>For an instance field reference {@code b.f} the result is the union of {@code heap[o, f]}
+   * over each {@code o} in {@code reachingObjects(b)}. Values not modeled by the PAG yield an empty
+   * set, and so do allocations, i.e. {@code new} expressions and string constants: they do not say
+   * which allocation site they are, as the same expression can occur twice in a method. Query the
+   * local that an allocation is assigned to instead.
    */
   public Set<AllocationNode> reachingObjects(
       @NonNull Value value, @NonNull MethodSignature containingMethodSig) {
-    Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);
+    Optional<Node> node = queriedNode(value, containingMethodSig);
     return node.map(this::reachingObjectsOfNode).orElse(Collections.emptySet());
   }
 
@@ -174,7 +182,7 @@ public class PointsToAnalysis {
    * i.e. nodes that may refer to a common run-time object.
    */
   public Set<Node> aliases(@NonNull Value value, @NonNull MethodSignature containingMethodSig) {
-    Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);
+    Optional<Node> node = queriedNode(value, containingMethodSig);
     return node.map(this::aliasesOfNode).orElse(Collections.emptySet());
   }
 
@@ -184,8 +192,28 @@ public class PointsToAnalysis {
    */
   public Set<Type> reachingTypes(
       @NonNull Value value, @NonNull MethodSignature containingMethodSig) {
-    Optional<Node> node = nodeFactory.createNode(value, containingMethodSig);
+    Optional<Node> node = queriedNode(value, containingMethodSig);
     return node.map(this::reachingTypesOfNode).orElse(Collections.emptySet());
+  }
+
+  /**
+   * The PAG node of a queried value; none for an allocation, whose node would be a new allocation
+   * site that is not in the PAG
+   */
+  private Optional<Node> queriedNode(
+      @NonNull Value value, @NonNull MethodSignature containingMethodSig) {
+    if (value instanceof JNewExpr
+        || value instanceof JNewArrayExpr
+        || value instanceof JNewMultiArrayExpr
+        || value instanceof StringConstant) {
+      log.warn(
+          "Queried the allocation {} in {}, which does not say which allocation site it is: query"
+              + " the local that it is assigned to",
+          value,
+          containingMethodSig);
+      return Optional.empty();
+    }
+    return nodeFactory.createNode(value, containingMethodSig);
   }
 
   /**
