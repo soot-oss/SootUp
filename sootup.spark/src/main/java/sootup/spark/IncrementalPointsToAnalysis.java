@@ -190,6 +190,18 @@ public class IncrementalPointsToAnalysis {
     return Collections.unmodifiableSet(new LinkedHashSet<>(ptsOf(n)));
   }
 
+  /**
+   * The objects that the field of the object may point to, as a copy like {@link
+   * #reachingObjects(Node)}
+   */
+  public Set<AllocationNode> reachingObjectsOfField(
+      @NonNull AllocationNode object, @NonNull FieldSignature field) {
+    Set<AllocationNode> stored = heap.get(new HeapKey(object, field));
+    return stored == null
+        ? Collections.emptySet()
+        : Collections.unmodifiableSet(new LinkedHashSet<>(stored));
+  }
+
   public Map<Node, Set<AllocationNode>> getPointsTo() {
     return Collections.unmodifiableMap(pointsTo);
   }
