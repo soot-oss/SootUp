@@ -318,3 +318,8 @@ Method.invoke;<tfx.RealWorker: java.lang.Object work(java.lang.Object)>;tfx.Chai
 Method.invoke;<tfx.RealWorker: java.lang.Object work(java.lang.Object)>;tfx.ForwardingHandler.invoke;15;isAccessible=false;
 Method.invoke;<tfx.Sub: java.lang.Object foo(java.lang.Object)>;tfx.InvokeOnSubclass.main;10;isAccessible=false;
 Method.invoke;<tfx.VarargsTarget: int count(java.lang.String[])>;tfx.VarargsInvoke.main;9;isAccessible=false;
+MethodHandle.invoke;<tfx.HandleInvoke$Item: void <init>()>;tfx.HandleInvoke.construct;35;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke$Item: void used()>;tfx.HandleInvoke.bound;31;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke$SubItem: void used()>;tfx.HandleInvoke.virtual;27;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke: void target(java.lang.String)>;tfx.HandleInvoke.staticExact;23;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke: void target(java.lang.String)>;tfx.HandleInvoke.withArguments;39;isAccessible=true;

@@ -20,6 +20,7 @@ package sootup.callgraph.reflection;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.NonNull;
 import sootup.core.graph.MutableControlFlowGraph;
 import sootup.core.jimple.common.expr.AbstractInvokeExpr;
@@ -58,6 +59,14 @@ public abstract class AbstractReflectionModel implements ReflectionModel {
       "<java.lang.reflect.Array: java.lang.Object get(java.lang.Object,int)>";
   public static final String SIG_ARRAY_SET =
       "<java.lang.reflect.Array: void set(java.lang.Object,int,java.lang.Object)>";
+
+  /**
+   * invoke, invokeExact and invokeWithArguments. The first two are signature polymorphic: their
+   * signature in the bytecode has the types of the actual arguments, hence only a prefix here.
+   */
+  private static final Pattern METHOD_HANDLE_INVOKE =
+      Pattern.compile(
+          "<java\\.lang\\.invoke\\.MethodHandle: \\S+ (invoke|invokeExact|invokeWithArguments)\\(.*");
 
   @NonNull protected final View view;
   private final Map<MethodSignature, Body> resolved = new ConcurrentHashMap<>();
@@ -123,7 +132,11 @@ public abstract class AbstractReflectionModel implements ReflectionModel {
       case SIG_ARRAY_NEW_INSTANCE -> ReflectionKind.ArrayNewInstance;
       case SIG_ARRAY_GET -> ReflectionKind.ArrayGet;
       case SIG_ARRAY_SET -> ReflectionKind.ArraySet;
-      default -> null;
+      default ->
+          methodSig.startsWith("<java.lang.invoke.MethodHandle: ")
+                  && METHOD_HANDLE_INVOKE.matcher(methodSig).matches()
+              ? ReflectionKind.MethodHandleInvoke
+              : null;
     };
   }
 
@@ -138,6 +151,7 @@ public abstract class AbstractReflectionModel implements ReflectionModel {
       case ClassNewInstance -> transformClassNewInstance(ctx, s);
       case ConstructorNewInstance -> transformConstructorNewInstance(ctx, s);
       case MethodInvoke -> transformMethodInvoke(ctx, s);
+      case MethodHandleInvoke -> transformMethodHandleInvoke(ctx, s);
       case FieldSet -> transformFieldSet(ctx, s);
       case FieldGet -> transformFieldGet(ctx, s);
       case ArrayNewInstance -> transformArrayNewInstance(ctx, s);
@@ -156,6 +170,11 @@ public abstract class AbstractReflectionModel implements ReflectionModel {
   protected abstract List<Stmt> transformConstructorNewInstance(MethodContext ctx, InvokableStmt s);
 
   protected abstract List<Stmt> transformMethodInvoke(MethodContext ctx, InvokableStmt s);
+
+  /** Not abstract, as it was added later: by default, method handles are left as they are. */
+  protected List<Stmt> transformMethodHandleInvoke(MethodContext ctx, InvokableStmt s) {
+    return Collections.emptyList();
+  }
 
   protected abstract List<Stmt> transformFieldSet(MethodContext ctx, InvokableStmt s);
 
