@@ -224,8 +224,7 @@ public class ImplicitCallModelTest {
             new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
             view.getIdentifierFactory());
 
-    // the deferred edge has no supported target
-    assertEquals(2, rules.size());
+    assertEquals(3, rules.size());
 
     ImplicitCall thread = rules.get(0);
     assertFalse(thread.staticSource());
@@ -247,6 +246,12 @@ public class ImplicitCallModelTest {
     assertEquals(
         view.getIdentifierFactory().getClassType("java.lang.Runnable"), direct.declaringClass());
     assertEquals(Map.of(1, 0), direct.parameterMapping());
+
+    // the deferred target: List.spliterator() returns an object of its return type
+    ImplicitCall spliterator = rules.get(2);
+    assertEquals(
+        sig("<java.util.List: java.util.Spliterator spliterator()>"), spliterator.source());
+    assertEquals(List.of(new ImplicitCallTarget.Returned(null)), spliterator.targets());
   }
 
   @Test

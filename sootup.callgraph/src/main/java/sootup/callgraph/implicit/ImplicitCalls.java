@@ -76,6 +76,13 @@ final class ImplicitCalls {
     public boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
       return model(context).mayApply(context, stmt);
     }
+
+    @Override
+    @NonNull
+    public List<ClassType> returnedObjects(
+        @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt) {
+      return model(context).returnedObjects(context, body, stmt);
+    }
   }
 
   /**
