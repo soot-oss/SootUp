@@ -65,7 +65,7 @@ Every option, with its default:
 | `ignoreBaseObjects` | `false` | Field-based analysis: `a.f` and `b.f` are the same node, no matter what `a` and `b` point to. Cheaper, less precise |
 | `typesForSites` | `false` | One abstract object per *type* instead of per `new` statement. Smaller points-to sets, less precise |
 | `simpleEdgesBidirectional` | `false` | Make assignment edges bidirectional, which turns the analysis into a unification-based (Steensgaard-style) one. Cheaper, much less precise |
-| `simplifySccs` | `false` | Let the variables of a cycle of assignments (a strongly connected component of the pointer assignment graph) share one set in `getPointsToMap()`. Spark propagates the points-to set of a cycle only once in any case, so unlike Soot's `simplify-sccs`, this doesn't make it faster |
+| `simplifySccs` | `false` | *Deprecated, no effect.* Spark merges the variables of a cycle of assignments (a strongly connected component of the pointer assignment graph) by itself when it pays off. Soot only does so with `simplify-sccs` |
 | `parmsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model parameters as field-reference nodes |
 | `returnsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model return values as field-reference nodes |
 | `mergeStringBuffer` | `true` | *Not implemented yet, no effect.* In Soot: one abstract object for all `StringBuffer`/`StringBuilder` allocations |
@@ -79,8 +79,8 @@ For example, with one abstract object per type:
 
 In the running example, this makes no difference, since every class is instantiated only once.
 
-`SparkOptions.vta()` combines `ignoreBaseObjects`, `typesForSites` and `simplifySccs` with a
-CHA-seeded graph, like Soot's `vta` option (Variable Type Analysis).
+`SparkOptions.vta()` combines `ignoreBaseObjects` and `typesForSites` with a CHA-seeded graph, like
+Soot's `vta` option (Variable Type Analysis).
 
 ## The `Spark` facade: points-to sets
 

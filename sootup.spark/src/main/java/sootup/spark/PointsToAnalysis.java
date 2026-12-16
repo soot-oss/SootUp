@@ -166,7 +166,7 @@ public class PointsToAnalysis {
    */
   public Map<Node, Set<AllocationNode>> getPointsToMap() {
     if (pointsTo == null) {
-      pointsTo = solution.pointsTo(solver.getSparkOptions().isSimplifySccs());
+      pointsTo = solution.getPointsTo();
     }
     return pointsTo;
   }

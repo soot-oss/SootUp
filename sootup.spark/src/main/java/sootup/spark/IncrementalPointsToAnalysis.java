@@ -168,17 +168,11 @@ public class IncrementalPointsToAnalysis {
     return view(pointsTo(n).copy());
   }
 
-  /** The points-to sets as they are now, of all nodes that point to an object */
-  public Map<Node, Set<AllocationNode>> getPointsTo() {
-    return pointsTo(false);
-  }
-
   /**
-   * The points-to sets of all nodes that point to an object.
-   *
-   * @param shareEqual whether nodes that are known to be equal get the same set instance
+   * The points-to sets as they are now, of all nodes that point to an object. Nodes that the solver
+   * has merged, as they are in a cycle of assignments, share one set.
    */
-  Map<Node, Set<AllocationNode>> pointsTo(boolean shareEqual) {
+  public Map<Node, Set<AllocationNode>> getPointsTo() {
     Map<Node, Set<AllocationNode>> result = new LinkedHashMap<>();
     Map<Integer, Set<AllocationNode>> shared = new HashMap<>();
     for (int i = 0; i < pag.nodeCount(); i++) {
@@ -192,10 +186,7 @@ public class IncrementalPointsToAnalysis {
       ObjectSet objects = solver.pointsTo(solverNumbers[i]);
       if (!objects.isEmpty()) {
         result.put(
-            node,
-            shareEqual
-                ? shared.computeIfAbsent(solver.find(solverNumbers[i]), k -> view(objects.copy()))
-                : view(objects.copy()));
+            node, shared.computeIfAbsent(solver.find(solverNumbers[i]), k -> view(objects.copy())));
       }
     }
     return Collections.unmodifiableMap(result);

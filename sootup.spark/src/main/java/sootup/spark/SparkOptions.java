@@ -37,14 +37,13 @@ public class SparkOptions {
    * Options that emulate Variable Type Analysis (Sundaresan et al., 2000), like Soot's {@code vta}
    * option: field-based ({@code ignoreBaseObjects}), one abstract object per type ({@code
    * typesForSites}), the points-to sets computed on a CHA call graph, which they then narrow (no
-   * {@code onFlyCallGraph}), and cycles of assignments collapsed ({@code simplifySccs}).
+   * {@code onFlyCallGraph}).
    */
   public static SparkOptions vta() {
     return SparkOptions.builder()
         .ignoreBaseObjects(true)
         .typesForSites(true)
         .onFlyCallGraph(false)
-        .simplifySccs(true)
         .build();
   }
 
@@ -60,12 +59,12 @@ public class SparkOptions {
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 
   /**
-   * Lets the variables of each cycle of assignments share one set in {@link
-   * PointsToAnalysis#getPointsToMap()}. The results stay the same. Unlike with Soot's {@code
-   * simplify-sccs}, the analysis is not faster, as it always propagates the points-to set of a
-   * cycle only once.
+   * In Soot, {@code simplify-sccs} merges the variables of each cycle of assignments, so that their
+   * points-to set is propagated only once.
+   *
+   * @deprecated This option has no effect: Spark merges these variables by itself when it pays off.
    */
-  @Builder.Default boolean simplifySccs = false;
+  @Deprecated @Builder.Default boolean simplifySccs = false;
 
   /**
    * In on-the-fly mode: resolve reflective calls with the objects that reach them, like Soot's

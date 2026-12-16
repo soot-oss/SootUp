@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sootup.core.signatures.MethodSignature;
+import sootup.core.types.ClassType;
 import sootup.core.types.Type;
 import sootup.spark.Engine;
 import sootup.spark.PointsToAnalysis;
@@ -35,12 +36,12 @@ public class SimplifySccsTest {
     Engine.resetAllocCount();
   }
 
-  private PointsToAnalysis pointsTo(boolean simplifySccs) {
+  private PointsToAnalysis pointsTo(SparkOptions options) {
     Engine.resetAllocCount();
     return Spark.builder()
         .view(SparkTestUtil.view)
         .entryPoints(List.of(mainSig))
-        .sparkOptions(SparkOptions.builder().simplifySccs(simplifySccs).build())
+        .sparkOptions(options)
         .build()
         .getPointsToAnalysis();
   }
@@ -57,33 +58,41 @@ public class SimplifySccsTest {
                         .collect(Collectors.toSet())));
   }
 
-  /** The distinct points-to sets of the variables of main */
-  private static Set<Set<AllocationNode>> distinctSetsOfMain(PointsToAnalysis pta) {
-    Set<Set<AllocationNode>> sets = Collections.newSetFromMap(new IdentityHashMap<>());
-    pta.getPointsToMap()
-        .forEach(
-            (node, pts) -> {
-              if (node instanceof VariableNode
-                  && node.getContainingMethodSig().getName().equals("main")) {
-                sets.add(pts);
-              }
-            });
-    return sets;
+  /** The points-to sets of the variables of main that hold an object of the given class */
+  private List<Set<AllocationNode>> setsOfMainWith(PointsToAnalysis pta, String className) {
+    ClassType type = SparkTestUtil.idFactory.getClassType(className);
+    return pta.getPointsToMap().entrySet().stream()
+        .filter(
+            e ->
+                e.getKey() instanceof VariableNode
+                    && e.getKey().getContainingMethodSig().getName().equals("main"))
+        .map(Map.Entry::getValue)
+        .filter(pts -> pts.stream().anyMatch(object -> object.getType().equals(type)))
+        .toList();
+  }
+
+  /** Distinct in the sense of ==, not of equals */
+  private static int distinctInstances(List<Set<AllocationNode>> sets) {
+    Set<Set<AllocationNode>> instances = Collections.newSetFromMap(new IdentityHashMap<>());
+    instances.addAll(sets);
+    return instances.size();
   }
 
   @Test
-  public void sameResults() {
-    Map<Node, Set<Type>> withoutCollapsing = types(pointsTo(false));
-    Map<Node, Set<Type>> withCollapsing = types(pointsTo(true));
-    assertFalse(withoutCollapsing.isEmpty());
-    assertEquals(withoutCollapsing, withCollapsing);
+  @SuppressWarnings("deprecation")
+  public void optionHasNoEffect() {
+    Map<Node, Set<Type>> byDefault = types(pointsTo(SparkOptions.defaultOptions()));
+    Map<Node, Set<Type>> withOption =
+        types(pointsTo(SparkOptions.builder().simplifySccs(true).build()));
+    assertFalse(byDefault.isEmpty());
+    assertEquals(byDefault, withOption);
   }
 
   @Test
-  public void cycleSharesOneSet() {
-    // without collapsing, each variable has its own set
-    PointsToAnalysis plain = pointsTo(false);
-    PointsToAnalysis collapsed = pointsTo(true);
-    assertTrue(distinctSetsOfMain(collapsed).size() < distinctSetsOfMain(plain).size());
+  public void variablesOfACycleShareOneSet() {
+    // a, b and t are assigned to each other in a loop
+    List<Set<AllocationNode>> sets =
+        setsOfMainWith(pointsTo(SparkOptions.defaultOptions()), "SimplifySccs$B");
+    assertTrue(distinctInstances(sets) < sets.size());
   }
 }
