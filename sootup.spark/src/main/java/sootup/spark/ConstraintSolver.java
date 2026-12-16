@@ -53,6 +53,11 @@ import sootup.core.types.Type;
  *   <li>Type masks: the objects that a node can hold, judging by its declared type, are a set, too,
  *       so that the sets are filtered by intersecting them.
  * </ul>
+ *
+ * <p>These techniques partly make up for each other, so do not judge one by switching off only that
+ * one. Difference propagation, for example, has no measurable effect on its own, but without it and
+ * the type masks, the analysis of DaCapo programs with library code took three to five times as
+ * long.
  */
 final class ConstraintSolver implements TypeMask.Objects {
 

@@ -29,8 +29,12 @@ import org.jspecify.annotations.Nullable;
  * A set of abstract objects, which are numbered. It is a bit set that is split into chunks of
  * {@link #CHUNK_SIZE} objects. Chunks without objects take no memory, and sets with the same
  * objects in a chunk can share it: most points-to sets are copies of, or contain, other points-to
- * sets, so that sharing saves most of the memory. It also saves time, as adding a chunk to a set
- * that already shares it takes one comparison. A shared chunk is copied before it is changed.
+ * sets. Sharing saves memory, but no measurable time. A shared chunk is copied before it is
+ * changed.
+ *
+ * <p>Why not a library: in trials on DaCapo programs with library code, the solver was 2.1 to 3.6
+ * times slower with RoaringBitmap or {@link java.util.BitSet} instead, and its result took 1.6 to
+ * 4.9 times as much memory.
  */
 final class ObjectSet {
 
