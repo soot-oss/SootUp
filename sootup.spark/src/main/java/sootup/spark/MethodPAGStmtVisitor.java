@@ -89,6 +89,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   @Builder.Default Map<MethodSignature, List<FunctionalObject>> functionalObjects = Map.of();
 
+  /** Models JDK methods without a body; null if they are not to be modeled. */
+  NativeMethods nativeMethods;
+
   /** Captured invoke site whose targets are decided by the OTF builder via points-to. */
   public record PendingVirtualCall(
       MethodSignature srcSig, AbstractInvokeExpr expr, Optional<Value> lhs, InvokableStmt stmt) {}
@@ -190,6 +193,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    * the OTF driver can resolve them once points-to information for the receiver is known.
    */
   private void handleInvokeExpr(AbstractInvokeExpr expr, Optional<Value> lhs, InvokableStmt stmt) {
+    if (nativeMethods != null) {
+      nativeMethods.addFlows(methodSignature, expr, lhs, this::addPagEdge);
+    }
     if (otfContext != null) {
       handleInvokeExprOtf(expr, lhs, stmt);
       return;

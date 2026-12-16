@@ -105,6 +105,9 @@ class Solver {
   /** OTF mode: the calls to static initializers that the statements of a method trigger */
   private StaticInitializerCalls staticInitializerCalls;
 
+  /** Null if JDK methods without a body are not modeled */
+  private NativeMethods nativeMethods;
+
   private ImplicitCallContext implicitCallContext;
 
   /**
@@ -158,6 +161,10 @@ class Solver {
     this.sparkOptions = sparkOptions;
     this.pag = new PAG(this.sparkOptions);
     this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
+    this.nativeMethods =
+        this.sparkOptions.isSimulateNatives()
+            ? new NativeMethods(view, new NodeFactory(this.sparkOptions, view), this::body)
+            : null;
     this.implicitCallContext =
         ImplicitCallContext.of(
             methodLookup,
@@ -328,6 +335,7 @@ class Solver {
             .callGraph(callGraph)
             .view(view)
             .nodeFactory(new NodeFactory(sparkOptions, view))
+            .nativeMethods(nativeMethods)
             .reflectionModel(reflectionModel)
             .dynamicInvokeResolver(dynamicInvokeResolver)
             .functionalObjects(functionalObjects)
@@ -383,6 +391,7 @@ class Solver {
                 .callGraph(cg)
                 .view(view)
                 .nodeFactory(nodeFactory)
+                .nativeMethods(nativeMethods)
                 .otfContext(
                     new MethodPAGStmtVisitor.OtfContext(
                         incrementalAnalysis, otfCallGraph, pending, methodLookup))

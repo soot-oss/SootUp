@@ -69,7 +69,7 @@ Every option, with its default:
 | `parmsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model parameters as field-reference nodes |
 | `returnsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model return values as field-reference nodes |
 | `mergeStringBuffer` | `true` | *Not implemented yet, no effect.* In Soot: one abstract object for all `StringBuffer`/`StringBuilder` allocations |
-| `simulateNatives` | `true` | *Not implemented yet, no effect.* In Soot: model the effects of JDK native methods. Qilin does model them |
+| `simulateNatives` | `true` | Model the flow of objects through JDK methods without a body: field and array accesses by `Unsafe`, `VarHandle` and `AtomicReferenceFieldUpdater`, `System.arraycopy`, `Object.clone`, `Thread.currentThread`. Without it, the values of e.g. a `ConcurrentHashMap` are missing |
 
 For example, with one abstract object per type:
 

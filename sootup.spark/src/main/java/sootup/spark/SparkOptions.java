@@ -55,7 +55,14 @@ public class SparkOptions {
   @Builder.Default boolean typesForSites = false; // Group allocations by run-time type
   @Builder.Default boolean mergeStringBuffer = true; // Group StringBuffer allocations
 
-  @Builder.Default boolean simulateNatives = true; // Model standard library native methods
+  /**
+   * Models the flow of objects through JDK methods without a body to analyze, like Soot's {@code
+   * simulate-natives}: accesses of fields and arrays through {@code Unsafe}, {@code VarHandle} and
+   * {@code AtomicReferenceFieldUpdater}, {@code System.arraycopy}, {@code Object.clone} and {@code
+   * Thread.currentThread}. Without it, e.g. the values of a {@code ConcurrentHashMap} are missing.
+   */
+  @Builder.Default boolean simulateNatives = true;
+
   @Builder.Default boolean simpleEdgesBidirectional = false; // For unification-based analysis
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 
