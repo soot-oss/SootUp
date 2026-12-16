@@ -1,5 +1,13 @@
 [
   {
+    "version": "pr-1973",
+    "title": "Preview for PR-1973",
+    "aliases": [],
+    "properties": {
+      "hidden": true
+    }
+  },
+  {
     "version": "pr-1970",
     "title": "Preview for PR-1970",
     "aliases": [],
