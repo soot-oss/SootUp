@@ -23,6 +23,7 @@ package sootup.spark;
  */
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -455,28 +456,77 @@ class ReflectiveCalls {
   }
 
   /**
-   * The elements of the argument array flow to the parameters of the target. All elements of an
-   * array are one node, so each element flows to every parameter.
+   * The arguments flow to the parameters of the target. When the calling method fills the argument
+   * array itself, the value stored at index {@code i} flows to parameter {@code i} only. Otherwise,
+   * each element flows to every parameter, as all elements of an array are one node.
    */
   private boolean bindArguments(Site site, Value arguments, SootMethod target) {
     if (!(arguments instanceof Local argumentsLocal)) {
       return false;
     }
-    // the index does not matter: it is the node of all elements
-    Optional<Node> elements =
-        nodeFactory.createNode(
-            new JArrayRef(argumentsLocal, IntConstant.getInstance(0)), site.method());
-    if (elements.isEmpty()) {
-      return false;
-    }
-    boolean changed = false;
-    for (Local parameterLocal : target.getBody().getParameterLocals()) {
-      Optional<Node> parameter = nodeFactory.createNode(parameterLocal, target.getSignature());
-      if (parameter.isPresent()) {
-        changed |= pta.addEdge(elements.get(), parameter.get());
+    List<Local> parameters = List.copyOf(target.getBody().getParameterLocals());
+    Optional<Map<Integer, List<Value>>> stored = storedArguments(site, argumentsLocal);
+    if (stored.isPresent()) {
+      boolean changed = false;
+      for (Map.Entry<Integer, List<Value>> entry : stored.get().entrySet()) {
+        if (entry.getKey() < parameters.size()) {
+          Local parameter = parameters.get(entry.getKey());
+          for (Value value : entry.getValue()) {
+            changed |= bind(value, site.method(), parameter, target.getSignature());
+          }
+        }
       }
+      return changed;
+    }
+    // the index does not matter: it is the node of all elements
+    Value elements = new JArrayRef(argumentsLocal, IntConstant.getInstance(0));
+    boolean changed = false;
+    for (Local parameter : parameters) {
+      changed |= bind(elements, site.method(), parameter, target.getSignature());
     }
     return changed;
+  }
+
+  /**
+   * The values that the calling method stores into the argument array, by index; none if the array
+   * may hold other values: if it is not created at the call's method, is stored into at an index
+   * that is not a constant, or is used other than for these stores and the call, e.g. passed to
+   * another method. javac fills the array of a varargs call this way.
+   */
+  private Optional<Map<Integer, List<Value>>> storedArguments(Site site, Local arguments) {
+    for (Stmt def : arguments.getDefsForLocalUse(site.body().getControlFlowGraph(), site.stmt())) {
+      if (!(((AbstractDefinitionStmt) def).getRightOp() instanceof JNewArrayExpr)) {
+        return Optional.empty();
+      }
+    }
+    Map<Integer, List<Value>> stored = new HashMap<>();
+    for (Stmt stmt : site.body().getStmts()) {
+      if (stmt == site.stmt()) {
+        continue;
+      }
+      if (stmt instanceof JAssignStmt assign
+          && assign.getLeftOp() instanceof JArrayRef arrayRef
+          && arrayRef.getBase().equals(arguments)) {
+        if (!(arrayRef.getIndex() instanceof IntConstant index)
+            || assign.getRightOp().equals(arguments)) {
+          return Optional.empty();
+        }
+        stored.computeIfAbsent(index.getValue(), i -> new ArrayList<>()).add(assign.getRightOp());
+      } else if (stmt.getUses().contains(arguments)) {
+        return Optional.empty();
+      }
+    }
+    return Optional.of(stored);
+  }
+
+  /** Adds the edge from the value in the calling method to the parameter of the target */
+  private boolean bind(
+      Value value, MethodSignature method, Local parameter, MethodSignature target) {
+    Optional<Node> source = nodeFactory.createNode(value, method);
+    Optional<Node> parameterNode = nodeFactory.createNode(parameter, target);
+    return source.isPresent()
+        && parameterNode.isPresent()
+        && pta.addEdge(source.get(), parameterNode.get());
   }
 
   /** The values that the target returns flow to the result of the call, if it is assigned. */
