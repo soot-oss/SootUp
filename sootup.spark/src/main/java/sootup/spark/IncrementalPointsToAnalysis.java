@@ -255,7 +255,7 @@ public class IncrementalPointsToAnalysis {
 
   /** The number of the type of the object; equal types have equal numbers */
   int typeNumberOf(int object) {
-    return solver.typeNumberOf(object);
+    return solver.objects().typeNumberOf(object);
   }
 
   @NonNull AllocationNode objectNode(int object) {
@@ -283,10 +283,12 @@ public class IncrementalPointsToAnalysis {
     if (solverNumbers[number] == NONE) {
       AllocationNode node = (AllocationNode) pag.node(number);
       int object =
-          solver.newObject(
-              node.getType(),
-              node.getType() instanceof ClassType type
-                  && type.getFullyQualifiedName().equals("java.lang.String"));
+          solver
+              .objects()
+              .newObject(
+                  node.getType(),
+                  node.getType() instanceof ClassType type
+                      && type.getFullyQualifiedName().equals("java.lang.String"));
       if (object >= objectNodes.length) {
         objectNodes = Arrays.copyOf(objectNodes, Math.max(object + 1, objectNodes.length * 2));
       }

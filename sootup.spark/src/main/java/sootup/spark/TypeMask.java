@@ -23,7 +23,6 @@ package sootup.spark;
  */
 
 import java.util.Arrays;
-import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import sootup.core.types.Type;
 
@@ -38,19 +37,6 @@ import sootup.core.types.Type;
  */
 final class TypeMask {
 
-  /** The objects and their types. */
-  interface Objects {
-
-    /** How many objects the chunk has; their numbers have no gaps */
-    int countInChunk(int chunk);
-
-    /** The number of the type of the object; equal types have equal numbers */
-    int typeNumberOf(int object);
-
-    /** The type with the given number */
-    @NonNull Type type(int number);
-  }
-
   /** A chunk whose objects are all accepted */
   static final long[] FULL = new long[ObjectSet.WORDS];
 
@@ -61,9 +47,12 @@ final class TypeMask {
   private static final byte ACCEPTED = 1;
   private static final byte REJECTED = 2;
 
-  private final Type declared;
-  private final TypeFilter typeFilter;
-  private final Objects objects;
+  /** The mask of nodes that can hold all objects: it accepts each object, and each chunk is full */
+  static final TypeMask ALL = new TypeMask(null, null, null);
+
+  private final @Nullable Type declared;
+  private final @Nullable TypeFilter typeFilter;
+  private final @Nullable ObjectNumbering objects;
 
   /** Per type of objects: {@link #ACCEPTED}, {@link #REJECTED}, or 0 if not known yet */
   private byte[] verdicts = {};
@@ -81,7 +70,7 @@ final class TypeMask {
    * @param typeFilter decides which types of objects the declared type accepts
    * @param objects the objects and their types
    */
-  TypeMask(@NonNull Type declared, @NonNull TypeFilter typeFilter, @NonNull Objects objects) {
+  TypeMask(Type declared, TypeFilter typeFilter, ObjectNumbering objects) {
     this.declared = declared;
     this.typeFilter = typeFilter;
     this.objects = objects;
@@ -92,6 +81,9 @@ final class TypeMask {
    * is stored in {@link #verdicts}, where 0 means that the type filter was not asked yet.
    */
   boolean accepts(int object) {
+    if (this == ALL) {
+      return true;
+    }
     int type = objects.typeNumberOf(object);
     if (type >= verdicts.length) {
       verdicts = Arrays.copyOf(verdicts, Math.max(type + 1, verdicts.length * 2));
@@ -111,6 +103,9 @@ final class TypeMask {
    *     recognize that nothing needs to be filtered
    */
   long @Nullable [] chunk(int c) {
+    if (this == ALL) {
+      return FULL;
+    }
     if (c >= chunks.length) {
       int length = Math.max(c + 1, chunks.length * 2);
       chunks = Arrays.copyOf(chunks, length);

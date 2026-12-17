@@ -36,10 +36,10 @@ public class ObjectSetTest {
   public void addAllReportsOnlyNewObjects() {
     ObjectSet set = of(1, 70, 5000);
     ObjectSet added = new ObjectSet();
-    assertTrue(set.addAll(of(1, 71, 5000, 9000), null, added));
+    assertTrue(set.addAll(of(1, 71, 5000, 9000), TypeMask.ALL, added));
     assertEquals(new TreeSet<>(List.of(71, 9000)), elements(added));
     assertEquals(new TreeSet<>(List.of(1, 70, 71, 5000, 9000)), elements(set));
-    assertFalse(set.addAll(of(70, 71), null, added));
+    assertFalse(set.addAll(of(70, 71), TypeMask.ALL, added));
   }
 
   /** Sets that share a chunk stay independent: a change must copy the chunk first. */
@@ -47,7 +47,7 @@ public class ObjectSetTest {
   public void changingASetDoesNotChangeTheSetsItSharesWith() {
     ObjectSet source = of(1, 2);
     ObjectSet target = new ObjectSet();
-    target.addAll(source, null, new ObjectSet());
+    target.addAll(source, TypeMask.ALL, new ObjectSet());
     ObjectSet copy = target.copy();
     source.add(3);
     target.add(4);
@@ -89,7 +89,7 @@ public class ObjectSetTest {
           ObjectSet added = new ObjectSet();
           TreeSet<Integer> fresh = new TreeSet<>(expected.get(b));
           fresh.removeAll(expected.get(a));
-          assertEquals(!fresh.isEmpty(), sets[a].addAll(sets[b], null, added));
+          assertEquals(!fresh.isEmpty(), sets[a].addAll(sets[b], TypeMask.ALL, added));
           assertEquals(fresh, elements(added));
           expected.get(a).addAll(fresh);
         }

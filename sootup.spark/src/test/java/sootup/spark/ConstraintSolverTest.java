@@ -125,7 +125,7 @@ public class ConstraintSolverTest {
       }
       for (int i = 0; i < 10; i++) {
         objects.add(TYPES.get(random.nextInt(TYPES.size())));
-        assertEquals(i, solver.newObject(objects.get(i), false));
+        assertEquals(i, solver.objects().newObject(objects.get(i), false));
       }
       List<Constraint> constraints = new ArrayList<>();
       for (int step = 0; step < 4; step++) {

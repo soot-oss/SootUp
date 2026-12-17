@@ -164,11 +164,11 @@ final class ObjectSet {
    * Adds the objects of {@code source} that are in {@code mask}, chunk by chunk. A chunk that both
    * sets share already contains nothing new, so that comparing the references suffices.
    *
-   * @param mask the objects that this set can hold, or null if it can hold all
+   * @param mask the objects that this set can hold; {@link TypeMask#ALL} if it can hold all
    * @param added receives the objects that are new in this set
    * @return whether there are new objects
    */
-  boolean addAll(ObjectSet source, @Nullable TypeMask mask, ObjectSet added) {
+  boolean addAll(ObjectSet source, TypeMask mask, ObjectSet added) {
     boolean changed = false;
     long[][] from = source.chunks;
     for (int c = 0; c < from.length; c++) {
@@ -176,7 +176,10 @@ final class ObjectSet {
       if (s == null || (c < chunks.length && chunks[c] == s)) {
         continue;
       }
-      changed |= mask == null ? addChunk(source, c, added) : addMaskedChunk(source, mask, c, added);
+      changed |=
+          mask == TypeMask.ALL
+              ? addChunk(source, c, added)
+              : addMaskedChunk(source, mask, c, added);
     }
     return changed;
   }

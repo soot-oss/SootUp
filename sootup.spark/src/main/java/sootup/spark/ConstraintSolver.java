@@ -22,14 +22,11 @@ package sootup.spark;
  * #L%
  */
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.NonNull;
-import org.jspecify.annotations.Nullable;
 import sootup.core.types.ArrayType;
 import sootup.core.types.Type;
 
@@ -59,7 +56,7 @@ import sootup.core.types.Type;
  * the type masks, the analysis of DaCapo programs with library code took three to five times as
  * long.
  */
-final class ConstraintSolver implements TypeMask.Objects {
+final class ConstraintSolver {
 
   /** Processes the objects that newly arrived at the receiver of call sites. */
   @FunctionalInterface
@@ -73,7 +70,8 @@ final class ConstraintSolver implements TypeMask.Objects {
     void newObjects(@NonNull IntList sites, @NonNull ObjectSet objects);
   }
 
-  private static final int NO_MASK = -1;
+  /** The initial length of the arrays that are indexed by node */
+  private static final int INITIAL_CAPACITY = 1024;
 
   /** Merging cycles and ordering the nodes takes time linear in the graph: not for less work */
   private static final int MIN_WORK_BETWEEN_MERGES = 50_000;
@@ -85,36 +83,36 @@ final class ConstraintSolver implements TypeMask.Objects {
 
   // the nodes; the data of a merged node is at its representative
   private int nodeCount;
-  private int[] representative = new int[1024];
-  private ObjectSet[] pointsTo = new ObjectSet[1024];
+  private int[] representative = new int[INITIAL_CAPACITY];
+  private ObjectSet[] pointsTo = new ObjectSet[INITIAL_CAPACITY];
 
   /** The objects that the node has not passed on yet, or null */
-  private ObjectSet[] delta = new ObjectSet[1024];
+  private ObjectSet[] delta = new ObjectSet[INITIAL_CAPACITY];
 
-  /** The number of the type mask of the node, or {@link #NO_MASK} */
-  private int[] mask = new int[1024];
+  /** The type mask of the node, which may be {@link TypeMask#ALL} */
+  private TypeMask[] mask = new TypeMask[INITIAL_CAPACITY];
 
   /** The nodes that the node is copied to */
-  private IntList[] copies = new IntList[1024];
+  private IntList[] copies = new IntList[INITIAL_CAPACITY];
 
   /** For x = b.f at b: the pairs f, x */
-  private IntList[] loads = new IntList[1024];
+  private IntList[] loads = new IntList[INITIAL_CAPACITY];
 
   /** For b.f = y at b: the pairs f, y */
-  private IntList[] stores = new IntList[1024];
+  private IntList[] stores = new IntList[INITIAL_CAPACITY];
 
   /** The call sites whose receiver is the node */
-  private IntList[] sites = new IntList[1024];
+  private IntList[] sites = new IntList[INITIAL_CAPACITY];
 
   /** The objects that have not been reported to the call sites yet, or null */
-  private ObjectSet[] unreported = new ObjectSet[1024];
+  private ObjectSet[] unreported = new ObjectSet[INITIAL_CAPACITY];
 
   private final IntList nodesWithUnreported = new IntList();
 
   /** The place of the node in the order in which nodes are processed */
-  private int[] position = new int[1024];
+  private int[] position = new int[INITIAL_CAPACITY];
 
-  private int[] nodeAtPosition = new int[1024];
+  private int[] nodeAtPosition = new int[INITIAL_CAPACITY];
 
   /** The positions of the nodes with a delta */
   private final BitSet pending = new BitSet();
@@ -127,27 +125,16 @@ final class ConstraintSolver implements TypeMask.Objects {
   /** The number of copies, including duplicates that were not removed yet */
   private long copyCount;
 
-  // the objects
-  private final List<Type> objectTypes = new ArrayList<>();
-  private final Map<Type, Integer> objectTypeNumbers = new HashMap<>();
-  private int[] typeOfObject = new int[1024];
-
-  /** The number of objects in each chunk of {@link ObjectSet} */
-  private final IntList chunkSizes = new IntList();
-
-  /** The next object numbers: strings are kept apart, as they are many and often occur together */
-  private int nextObject = 0;
-
-  private int nextString = 0;
+  /** The objects and their types */
+  private final ObjectNumbering objects = new ObjectNumbering();
 
   /** (object, field) to the node of the heap cell */
   private final LongIntMap cells = new LongIntMap();
 
   private final BitSet arrayElementFields = new BitSet();
 
-  // the type masks
-  private final List<TypeMask> masks = new ArrayList<>();
-  private final Map<Type, Integer> maskNumbers = new HashMap<>();
+  /** The type masks by declared type; all nodes of a type share one */
+  private final Map<Type, TypeMask> masks = new HashMap<>();
 
   /** An empty set, kept for the next attempt to add objects, see {@link #addAccepted} */
   private ObjectSet scratch = new ObjectSet();
@@ -169,7 +156,7 @@ final class ConstraintSolver implements TypeMask.Objects {
    * @return the number of the node; it stays valid when the node is merged, see {@link #find}
    */
   int newNode(@NonNull Type declared) {
-    return newNodeWithMask(maskNumber(declared));
+    return newNodeWithMask(maskOf(declared));
   }
 
   /**
@@ -178,16 +165,15 @@ final class ConstraintSolver implements TypeMask.Objects {
    * number. A sweep of {@link #propagate} thus also reaches the nodes that are created during the
    * sweep.
    *
-   * @param maskNumber the index in {@link #masks}, or {@link #NO_MASK} if the node can hold all
-   *     objects
+   * @param typeMask the objects that the node can hold
    */
-  private int newNodeWithMask(int maskNumber) {
+  private int newNodeWithMask(TypeMask typeMask) {
     int node = nodeCount++;
     if (node == representative.length) {
       growNodes(node * 2);
     }
     representative[node] = node;
-    mask[node] = maskNumber;
+    mask[node] = typeMask;
     position[node] = node;
     nodeAtPosition[node] = node;
     return node;
@@ -211,68 +197,9 @@ final class ConstraintSolver implements TypeMask.Objects {
     nodeAtPosition = Arrays.copyOf(nodeAtPosition, capacity);
   }
 
-  /**
-   * Creates an object.
-   *
-   * <p>Its number decides which chunk of an {@link ObjectSet} it is in. Strings get their own
-   * chunks, since they are many and often occur together, which makes it more likely that sets can
-   * share the chunks. Hence there are two sequences of numbers, one for strings and one for all
-   * other objects. Each continues in its current chunk. When that is full, it takes the next chunk
-   * that neither of them uses. In each chunk, the numbers have no gaps, on which {@link TypeMask}
-   * relies.
-   *
-   * <p>The type is stored as a number, so that type masks and the dispatch of calls can use arrays
-   * and integer keys instead of comparing types.
-   *
-   * @param type the type of the object
-   * @param isString whether the object is grouped with the strings
-   * @return the number of the object
-   */
-  int newObject(@NonNull Type type, boolean isString) {
-    int next = isString ? nextString : nextObject;
-    if ((next & (ObjectSet.CHUNK_SIZE - 1)) == 0) {
-      next = chunkSizes.size() << ObjectSet.CHUNK_SHIFT;
-      chunkSizes.add(0);
-    }
-    if (isString) {
-      nextString = next + 1;
-    } else {
-      nextObject = next + 1;
-    }
-    if (next >= typeOfObject.length) {
-      typeOfObject = Arrays.copyOf(typeOfObject, Math.max(next + 1, typeOfObject.length * 2));
-    }
-    typeOfObject[next] =
-        objectTypeNumbers.computeIfAbsent(
-            type,
-            t -> {
-              objectTypes.add(t);
-              return objectTypes.size() - 1;
-            });
-    int chunk = next >>> ObjectSet.CHUNK_SHIFT;
-    chunkSizes.set(chunk, chunkSizes.get(chunk) + 1);
-    return next;
-  }
-
-  /** The number of the type of the object; equal types have equal numbers */
-  @Override
-  public int typeNumberOf(int object) {
-    return typeOfObject[object];
-  }
-
-  /**
-   * The number of objects that were created in the chunk so far. A type mask compares it with the
-   * number of objects it has looked at, to find out whether it must be completed.
-   */
-  @Override
-  public int countInChunk(int chunk) {
-    return chunkSizes.get(chunk);
-  }
-
-  /** The type with the given number, see {@link #typeNumberOf} */
-  @Override
-  public @NonNull Type type(int number) {
-    return objectTypes.get(number);
+  /** The objects, which are numbered by their position in the bit sets */
+  @NonNull ObjectNumbering objects() {
+    return objects;
   }
 
   /**
@@ -341,12 +268,11 @@ final class ConstraintSolver implements TypeMask.Objects {
     long key = LongIntMap.pair(object, field);
     int cell = cells.get(key);
     if (cell == LongIntMap.ABSENT) {
-      Type objectType = objectTypes.get(typeOfObject[object]);
       cell =
           newNodeWithMask(
-              arrayElementFields.get(field) && objectType instanceof ArrayType arrayType
-                  ? maskNumber(arrayType.getElementType())
-                  : NO_MASK);
+              arrayElementFields.get(field) && objects.typeOf(object) instanceof ArrayType arrayType
+                  ? maskOf(arrayType.getElementType())
+                  : TypeMask.ALL);
       cells.putIfAbsent(key, cell);
     }
     return cell;
@@ -360,10 +286,10 @@ final class ConstraintSolver implements TypeMask.Objects {
    */
   void addObject(int node, int object) {
     int n = find(node);
-    if (mask[n] == NO_MASK || masks.get(mask[n]).accepts(object)) {
+    if (mask[n].accepts(object)) {
       ObjectSet single = new ObjectSet();
       single.add(object);
-      addAccepted(n, single, null);
+      addAccepted(n, single, TypeMask.ALL);
     }
   }
 
@@ -374,7 +300,7 @@ final class ConstraintSolver implements TypeMask.Objects {
    */
   void addObjects(int node, @NonNull ObjectSet objects) {
     int n = find(node);
-    addAccepted(n, objects, mask[n] == NO_MASK ? null : masks.get(mask[n]));
+    addAccepted(n, objects, mask[n]);
   }
 
   /**
@@ -389,9 +315,10 @@ final class ConstraintSolver implements TypeMask.Objects {
    *
    * @param n a representative
    * @param objects the objects to add
-   * @param typeMask the objects that the node can hold, or null if the given ones need no filter
+   * @param typeMask the objects that the node can hold; {@link TypeMask#ALL} if the given ones need
+   *     no filter
    */
-  private void addAccepted(int n, ObjectSet objects, @Nullable TypeMask typeMask) {
+  private void addAccepted(int n, ObjectSet objects, TypeMask typeMask) {
     if (pointsTo[n] == null) {
       pointsTo[n] = new ObjectSet();
     }
@@ -1013,22 +940,16 @@ final class ConstraintSolver implements TypeMask.Objects {
   // ---- type masks ----
 
   /**
-   * The number of the type mask for the declared type, which is created if there is none yet. All
-   * nodes of a type share a mask, so that each object is checked against the type only once, and so
-   * that {@link #mergeCycles} can compare masks by their numbers.
+   * The type mask for the declared type, which is created if there is none yet. All nodes of a type
+   * share a mask, so that each object is checked against the type only once, and so that {@link
+   * #mergeCycles} can compare masks by reference.
    *
-   * @return the index in {@link #masks}, or {@link #NO_MASK} if nodes of this type can hold all
-   *     objects
+   * @return {@link TypeMask#ALL} if nodes of this type can hold all objects
    */
-  private int maskNumber(Type declared) {
+  private TypeMask maskOf(Type declared) {
     if (typeFilter.holdsAll(declared)) {
-      return NO_MASK;
+      return TypeMask.ALL;
     }
-    return maskNumbers.computeIfAbsent(
-        declared,
-        d -> {
-          masks.add(new TypeMask(d, typeFilter, this));
-          return masks.size() - 1;
-        });
+    return masks.computeIfAbsent(declared, d -> new TypeMask(d, typeFilter, objects));
   }
 }
