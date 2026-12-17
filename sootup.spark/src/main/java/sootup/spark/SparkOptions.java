@@ -59,14 +59,6 @@ public class SparkOptions {
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 
   /**
-   * In Soot, {@code simplify-sccs} merges the variables of each cycle of assignments, so that their
-   * points-to set is propagated only once.
-   *
-   * @deprecated This option has no effect: Spark merges these variables by itself when it pays off.
-   */
-  @Deprecated @Builder.Default boolean simplifySccs = false;
-
-  /**
    * In on-the-fly mode: resolve reflective calls with the objects that reach them, like Soot's
    * {@code types-for-invoke}. {@code Method.invoke} calls the public instance methods of the
    * receiver objects' types whose parameters fit the argument array, {@code Class.newInstance}

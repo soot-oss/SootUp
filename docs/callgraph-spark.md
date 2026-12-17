@@ -65,11 +65,14 @@ Every option, with its default:
 | `ignoreBaseObjects` | `false` | Field-based analysis: `a.f` and `b.f` are the same node, no matter what `a` and `b` point to. Cheaper, less precise |
 | `typesForSites` | `false` | One abstract object per *type* instead of per `new` statement. Smaller points-to sets, less precise |
 | `simpleEdgesBidirectional` | `false` | Make assignment edges bidirectional, which turns the analysis into a unification-based (Steensgaard-style) one. Cheaper, much less precise |
-| `simplifySccs` | `false` | *Deprecated, no effect.* Spark merges the variables of a cycle of assignments (a strongly connected component of the pointer assignment graph) by itself when it pays off. Soot only does so with `simplify-sccs` |
 | `parmsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model parameters as field-reference nodes |
 | `returnsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model return values as field-reference nodes |
 | `mergeStringBuffer` | `true` | *Not implemented yet, no effect.* In Soot: one abstract object for all `StringBuffer`/`StringBuilder` allocations |
 | `simulateNatives` | `true` | *Not implemented yet, no effect.* In Soot: model the effects of JDK native methods. Qilin does model them |
+
+Soot's `simplify-sccs` has no counterpart: Spark always merges the variables of a cycle of
+assignments (a strongly connected component of the pointer assignment graph), as they have equal
+points-to sets.
 
 For example, with one abstract object per type:
 
