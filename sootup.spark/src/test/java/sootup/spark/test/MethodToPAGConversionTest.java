@@ -130,27 +130,23 @@ public class MethodToPAGConversionTest {
 
     ClassType stringType = SparkTestUtil.idFactory.getClassType("java.lang.String");
 
-    // String s1 = "s1" — string constant definition: allocation node 1 → local l1
+    // String s1 = "s1": the object of the constant, which belongs to no method → local l1
+    assertTrue(
+        SparkTestUtil.containsEdge(
+            delegate, SparkTestUtil.string("s1"), SparkTestUtil.var(stringType, "l1", mainSig)),
+        "\"s1\" -> l1");
+    // String s2 = "s2"
+    assertTrue(
+        SparkTestUtil.containsEdge(
+            delegate, SparkTestUtil.string("s2"), SparkTestUtil.var(stringType, "l2", mainSig)),
+        "\"s2\" -> l2");
+    // String s3 = new String("s3") — explicit new: allocation node 1 → temp $stack4 → local l3
     assertTrue(
         SparkTestUtil.containsEdge(
             delegate,
             SparkTestUtil.alloc(stringType, 1L, mainSig),
-            SparkTestUtil.var(stringType, "l1", mainSig)),
-        "alloc(String,1) -> l1");
-    // String s2 = "s2" — string constant definition: allocation node 2 → local l2
-    assertTrue(
-        SparkTestUtil.containsEdge(
-            delegate,
-            SparkTestUtil.alloc(stringType, 2L, mainSig),
-            SparkTestUtil.var(stringType, "l2", mainSig)),
-        "alloc(String,2) -> l2");
-    // String s3 = new String("s3") — explicit new: allocation node 3 → temp $stack4 → local l3
-    assertTrue(
-        SparkTestUtil.containsEdge(
-            delegate,
-            SparkTestUtil.alloc(stringType, 3L, mainSig),
             SparkTestUtil.var(stringType, "$stack4", mainSig)),
-        "alloc(String,3) -> $stack4");
+        "alloc(String,1) -> $stack4");
     assertTrue(
         SparkTestUtil.containsEdge(
             delegate,

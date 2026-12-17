@@ -34,6 +34,7 @@ import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import sootup.callgraph.invokedynamic.FunctionalObject;
+import sootup.core.jimple.common.constant.StringConstant;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.Type;
@@ -43,7 +44,6 @@ import sootup.spark.node.InstanceFieldRefNode;
 import sootup.spark.node.LambdaAllocationNode;
 import sootup.spark.node.Node;
 import sootup.spark.node.StaticFieldRefNode;
-import sootup.spark.node.StringAllocationNode;
 import sootup.spark.node.ValueToNodeConversionVisitor;
 import sootup.spark.node.VariableNode;
 
@@ -262,8 +262,8 @@ final class FlowExplainer {
     if (site == null) {
       return "any " + object.getType();
     }
-    if (object instanceof StringAllocationNode string) {
-      return string.getConstant().toString();
+    if (site instanceof StringConstant string) {
+      return string.toString();
     }
     Optional<? extends Type> represented = ValueToNodeConversionVisitor.representedClass(object);
     if (represented.isPresent()) {

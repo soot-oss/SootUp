@@ -24,7 +24,6 @@ package sootup.spark;
 
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +35,6 @@ import org.jspecify.annotations.Nullable;
 import sootup.core.IdentifierFactory;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
-import sootup.core.jimple.common.constant.StringConstant;
 import sootup.core.jimple.common.expr.JNewArrayExpr;
 import sootup.core.jimple.common.expr.JNewExpr;
 import sootup.core.jimple.common.expr.JNewMultiArrayExpr;
@@ -69,9 +67,6 @@ public class NodeFactory {
    * e.g. {@code new A()} creates its own objects.
    */
   @NonNull Map<Value, Node> allocations = new IdentityHashMap<>();
-
-  /** The objects of the string constants: equal constants are one object (JLS 3.10.5) */
-  @NonNull Map<StringConstant, Node> strings = new HashMap<>();
 
   /**
    * Creates a node factory that resolves field references in the given view, so that all references
@@ -106,9 +101,6 @@ public class NodeFactory {
    */
   @NonNull
   public Optional<Node> createNode(@NonNull Value value, MethodSignature containingMethodSig) {
-    if (value instanceof StringConstant constant) {
-      return Optional.of(strings.computeIfAbsent(constant, c -> convert(c, containingMethodSig)));
-    }
     if (value instanceof JNewExpr
         || value instanceof JNewArrayExpr
         || value instanceof JNewMultiArrayExpr) {

@@ -569,13 +569,12 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseStringConstant(@NonNull StringConstant constant) {
-    AllocationNode object = allocation(constant.getType());
+    // equal constants are one object in all methods (JLS 3.10.5): its site is the constant itself
     this.node =
-        StringAllocationNode.builder()
-            .type(object.getType())
-            .containingMethodSig(object.getContainingMethodSig())
-            .allocationSite(object.getAllocationSite())
-            .constant(constant)
+        AllocationNode.builder()
+            .type(constant.getType())
+            .containingMethodSig(globalScope)
+            .allocationSite(sparkOptions.isTypesForSites() ? null : constant)
             .build();
   }
 
