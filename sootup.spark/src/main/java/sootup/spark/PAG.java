@@ -97,8 +97,8 @@ public class PAG {
 
   /**
    * The nodes that have edges, and the edges, as a graph. It is a copy, which is created again when
-   * the PAG has changed since the last call: changing it does not change the PAG, and later changes
-   * of the PAG do not change it.
+   * the PAG has changed since the last call: later changes of the PAG do not change it. It must not
+   * be changed, as calls in between return the same graph.
    */
   @NonNull
   public Digraph<Node, PAGEdge> getDelegate() {
@@ -155,7 +155,7 @@ public class PAG {
     if (bidirectional && type == EdgeType.RECEIVER) {
       type = EdgeType.ASSIGNMENT;
     }
-    int added = put(source, target, type) ? FORWARD : 0;
+    int added = put(source, target, type) || replaceReversed(source, target, type) ? FORWARD : 0;
     if (added != 0) {
       changes++;
     }
@@ -174,6 +174,20 @@ public class PAG {
     return edgeTypes.putIfAbsent(key, type.ordinal())
         || (type == EdgeType.ASSIGNMENT
             && edgeTypes.replace(key, EdgeType.RECEIVER.ordinal(), type.ordinal()));
+  }
+
+  /**
+   * With {@code simpleEdgesBidirectional}, replaces the reverse of a load by a store, or vice
+   * versa: the reverse of {@code x.f = v} lies where {@code v = x.f} goes. The real edge has to
+   * win, as only it passes on objects.
+   */
+  private boolean replaceReversed(int source, int target, EdgeType type) {
+    long key = LongIntMap.pair(source, target);
+    return switch (type) {
+      case LOAD -> edgeTypes.replace(key, EdgeType.STORE.ordinal(), type.ordinal());
+      case STORE -> edgeTypes.replace(key, EdgeType.LOAD.ordinal(), type.ordinal());
+      default -> false;
+    };
   }
 
   /** The type of the edge between the nodes with the numbers, or null if there is none */

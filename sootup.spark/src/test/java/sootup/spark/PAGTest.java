@@ -37,4 +37,25 @@ public class PAGTest {
     assertEquals(EdgeType.LOAD, pag.edgeType(5, 4));
     assertEquals(0, pag.addEdge(6, 6, EdgeType.ASSIGNMENT));
   }
+
+  /**
+   * With simpleEdgesBidirectional, the reverse of a store {@code x.f = v} lies where the load
+   * {@code v = x.f} goes, and vice versa: the real edge must still be added, in either order
+   */
+  @Test
+  public void reversedEdgeDoesNotHideARealOne() {
+    PAG pag = new PAG(SparkOptions.builder().simpleEdgesBidirectional(true).build());
+    // 0 is v, 1 is x.f
+    assertEquals(PAG.FORWARD, pag.addEdge(0, 1, EdgeType.STORE));
+    assertEquals(PAG.FORWARD, pag.addEdge(1, 0, EdgeType.LOAD));
+    assertEquals(EdgeType.STORE, pag.edgeType(0, 1));
+    assertEquals(EdgeType.LOAD, pag.edgeType(1, 0));
+    assertEquals(0, pag.addEdge(0, 1, EdgeType.STORE));
+
+    assertEquals(PAG.FORWARD, pag.addEdge(3, 2, EdgeType.LOAD));
+    assertEquals(PAG.FORWARD, pag.addEdge(2, 3, EdgeType.STORE));
+    assertEquals(EdgeType.LOAD, pag.edgeType(3, 2));
+    assertEquals(EdgeType.STORE, pag.edgeType(2, 3));
+    assertEquals(0, pag.addEdge(3, 2, EdgeType.LOAD));
+  }
 }
