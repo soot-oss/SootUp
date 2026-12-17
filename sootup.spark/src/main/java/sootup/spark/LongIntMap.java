@@ -81,8 +81,14 @@ final class LongIntMap {
   /**
    * The key for two non-negative ints: the first one becomes the upper half, the second one the
    * lower half. Different pairs have different keys.
+   *
+   * @throws IllegalArgumentException if one of them is negative: a negative second int would
+   *     overwrite the upper half, and the key could be -1, which marks a free slot
    */
   static long pair(int first, int second) {
+    if ((first | second) < 0) {
+      throw new IllegalArgumentException("negative part of a key: " + first + ", " + second);
+    }
     return ((long) first << 32) | second;
   }
 
