@@ -616,7 +616,10 @@ final class ConstraintSolver {
    * </ol>
    */
   void mergeCycles() {
-    int[] component = new ComponentFinder(true).components();
+    int[] component =
+        new StrongComponents(
+                nodeCount, copies, this::find, (source, target) -> mask[source] == mask[target])
+            .components();
     int[] first = new int[nodeCount];
     Arrays.fill(first, -1);
     ObjectSet[] common = new ObjectSet[nodeCount];
@@ -792,148 +795,17 @@ final class ConstraintSolver {
    * built anew from the nodes that have a delta.
    */
   private void order() {
-    ComponentFinder finder = new ComponentFinder(false);
+    StrongComponents finder =
+        new StrongComponents(nodeCount, copies, this::find, (source, target) -> true);
     finder.components();
     pending.clear();
     for (int i = 0; i < nodeCount; i++) {
-      int n = finder.finished[nodeCount - 1 - i];
+      int n = finder.finished()[nodeCount - 1 - i];
       nodeAtPosition[i] = n;
       position[n] = i;
       if (delta[n] != null) {
         pending.set(i);
       }
-    }
-  }
-
-  /**
-   * Tarjan's algorithm for strongly connected components: sets of nodes that can all reach each
-   * other through copies. It works without recursion, as chains of copies can be longer than the
-   * stack of a thread allows.
-   *
-   * <p>A depth-first search numbers the nodes in the order in which it enters them. Each node also
-   * has a low value: the smallest number of a node in an unfinished component that the search has
-   * found to be reachable from it. If, at the end, the low value of a node is its own number, then
-   * no earlier node is reachable, and the node and all that were entered after it and are still
-   * open form a component.
-   */
-  private final class ComponentFinder {
-
-    /** Whether to follow only copies between nodes with the same type mask */
-    private final boolean sameMaskOnly;
-
-    /** The number of the component of each node, or -1 while it is not complete */
-    private final int[] component = new int[nodeCount];
-
-    /** The nodes in the order in which their components were completed */
-    private final int[] finished = new int[nodeCount];
-
-    /** When the node was entered, or 0 if it was not visited yet */
-    private final int[] index = new int[nodeCount];
-
-    /** The low value of the node, see above */
-    private final int[] low = new int[nodeCount];
-
-    /** Which copy of the node to follow next */
-    private final int[] nextCopy = new int[nodeCount];
-
-    /** The nodes from the root of the search to the current node */
-    private final int[] path = new int[nodeCount];
-
-    /** The entered nodes whose component is not complete, in the order they were entered */
-    private final int[] open = new int[nodeCount];
-
-    private int openSize;
-    private int visited;
-    private int finishedCount;
-    private int componentCount;
-
-    /** Prepares a search on the current graph. An instance is used for one search only. */
-    ComponentFinder(boolean sameMaskOnly) {
-      this.sameMaskOnly = sameMaskOnly;
-    }
-
-    /**
-     * Runs the search from each node that no earlier search has visited.
-     *
-     * @return per node, the number of its component. Merged nodes are components of their own.
-     */
-    int[] components() {
-      Arrays.fill(component, -1);
-      for (int n = 0; n < nodeCount; n++) {
-        if (index[n] == 0) {
-          visitFrom(n);
-        }
-      }
-      return component;
-    }
-
-    /**
-     * Visits all nodes that can be reached from the root and were not visited yet.
-     *
-     * <p>{@code path} replaces the stack of a recursive search: it holds the nodes from the root to
-     * the current one, and {@code nextCopy} stores where to continue in the copies of each. A round
-     * of the loop does one of these steps for the last node of the path:
-     *
-     * <ul>
-     *   <li>If it has another copy, follow it. A target that was not visited is appended to the
-     *       path. One that is still open can reach the current node, so its number lowers the low
-     *       value. One in a finished component does not matter.
-     *   <li>Otherwise the node is finished. It leaves the path and passes its low value on to the
-     *       node before it. If the low value is its own number, it completes a component.
-     * </ul>
-     */
-    private void visitFrom(int root) {
-      int depth = 0;
-      path[depth++] = root;
-      enter(root);
-      while (depth > 0) {
-        int n = path[depth - 1];
-        IntList targets = copies[n];
-        if (targets != null && nextCopy[n] < targets.size()) {
-          int target = find(targets.get(nextCopy[n]++));
-          if (sameMaskOnly && mask[target] != mask[n]) {
-            continue;
-          }
-          if (index[target] == 0) {
-            path[depth++] = target;
-            enter(target);
-          } else if (component[target] < 0) {
-            low[n] = Math.min(low[n], index[target]);
-          }
-          continue;
-        }
-        depth--;
-        if (depth > 0) {
-          low[path[depth - 1]] = Math.min(low[path[depth - 1]], low[n]);
-        }
-        if (low[n] == index[n]) {
-          close(n);
-        }
-      }
-    }
-
-    /**
-     * Numbers the node, starting with 1, as 0 stands for nodes that were not visited, and opens it:
-     * it stays open until its component is complete.
-     */
-    private void enter(int n) {
-      index[n] = low[n] = ++visited;
-      open[openSize++] = n;
-    }
-
-    /**
-     * Completes the component of the node {@code n}, the first of its nodes that was entered. It
-     * consists of {@code n} and all nodes that were opened after it and are still open. They also
-     * get the next places in the order in which nodes are finished, on which {@link #order} relies.
-     */
-    private void close(int n) {
-      int member;
-      do {
-        member = open[--openSize];
-        component[member] = componentCount;
-        finished[finishedCount++] = member;
-      } while (member != n);
-      componentCount++;
     }
   }
 
