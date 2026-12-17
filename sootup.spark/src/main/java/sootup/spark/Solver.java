@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.AccessLevel;
-import lombok.Getter;
 import lombok.NonNull;
 import lombok.experimental.FieldDefaults;
 import lombok.experimental.NonFinal;
@@ -66,20 +65,19 @@ import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.MethodSubSignature;
-import sootup.core.types.ArrayType;
-import sootup.core.types.ClassType;
-import sootup.core.types.Type;
 import sootup.core.views.View;
 import sootup.spark.node.AllocationNode;
-import sootup.spark.node.LambdaAllocationNode;
 
-@Getter
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 @Slf4j
 class Solver {
 
   private View view;
   private final MethodLookup methodLookup;
+
+  /** Finds the method that a virtual call runs on an object */
+  private final VirtualDispatch virtualDispatch;
+
   private CallGraph callGraph;
   private PAG pag;
   private List<MethodSignature> entryPoints;
@@ -164,6 +162,7 @@ class Solver {
       boolean seedEntryPointClinits) {
     this.view = view;
     this.methodLookup = new MethodLookup(view);
+    this.virtualDispatch = new VirtualDispatch(view, methodLookup);
     this.callResolver = callResolver;
     this.virtualCallResolver = virtualCallResolver;
     this.seedEntryPointClinits = seedEntryPointClinits;
@@ -368,22 +367,30 @@ class Solver {
     return body;
   }
 
+  /**
+   * A builder for the visitor that adds the PAG edges of the method, with what both modes share.
+   * CHA mode adds the statements and the functional objects, OTF mode the {@link
+   * MethodPAGStmtVisitor.OtfContext}.
+   */
+  private MethodPAGStmtVisitor.MethodPAGStmtVisitorBuilder visitor(MethodSignature method) {
+    return MethodPAGStmtVisitor.builder()
+        .methodSignature(method)
+        .callGraph(callGraph)
+        .view(view)
+        .nodeFactory(nodeFactory)
+        .pointsTo(incrementalAnalysis)
+        .boundaryNodes(boundaryNodes)
+        .reflectionModel(reflectionModel)
+        .dynamicInvokeResolver(dynamicInvokeResolver);
+  }
+
   private void buildMethodPAG(
       SootMethod method, Map<MethodSignature, List<FunctionalObject>> functionalObjects) {
     if (!method.hasBody()) return;
     Body body = takeBody(method);
     MethodPAGStmtVisitor stmtVisitor =
-        MethodPAGStmtVisitor.builder()
-            .methodSignature(method.getSignature())
-            .PAG(pag)
-            .callGraph(callGraph)
-            .view(view)
-            .nodeFactory(nodeFactory)
-            .pointsTo(incrementalAnalysis)
-            .boundaryNodes(boundaryNodes)
+        visitor(method.getSignature())
             .stmts(body.getStmts())
-            .reflectionModel(reflectionModel)
-            .dynamicInvokeResolver(dynamicInvokeResolver)
             .functionalObjects(functionalObjects)
             .build();
     body.getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
@@ -415,7 +422,9 @@ class Solver {
                 staticInitializerCalls::staticInitializersOf)
             : null;
 
-    VirtualCalls virtualCalls = new VirtualCalls(this, otfCallGraph);
+    VirtualCalls virtualCalls =
+        new VirtualCalls(
+            incrementalAnalysis, nodeFactory, boundaryNodes, virtualDispatch, otfCallGraph);
 
     boolean changed = true;
     while (changed) {
@@ -431,18 +440,9 @@ class Solver {
         // as in the call graph algorithms, before the body is visited
         CallFilter callFilter = otfCallGraph.callFilterOf(method);
         MethodPAGStmtVisitor visitor =
-            MethodPAGStmtVisitor.builder()
-                .methodSignature(sig)
-                .PAG(pag)
-                .callGraph(cg)
-                .view(view)
-                .nodeFactory(nodeFactory)
+            visitor(sig)
                 .otfContext(
-                    new MethodPAGStmtVisitor.OtfContext(
-                        incrementalAnalysis, otfCallGraph, pending, methodLookup))
-                .reflectionModel(reflectionModel)
-                .dynamicInvokeResolver(dynamicInvokeResolver)
-                .boundaryNodes(boundaryNodes)
+                    new MethodPAGStmtVisitor.OtfContext(otfCallGraph, pending, methodLookup))
                 .build();
         visitors.put(sig, visitor);
         Body body = takeBody(method);
@@ -504,25 +504,6 @@ class Solver {
         changed = implicitCallsWithoutTargets(bodies, pending);
       }
     }
-  }
-
-  /** The functional object of {@code o} if it answers the call {@code expr}, else null. */
-  @Nullable FunctionalObject answeringFunctionalObject(
-      AllocationNode o, AbstractInstanceInvokeExpr expr) {
-    return o instanceof LambdaAllocationNode lambda
-            && lambda
-                .getFunctionalObject()
-                .answers(expr.getMethodSignature(), view.getTypeHierarchy())
-        ? lambda.getFunctionalObject()
-        : null;
-  }
-
-  /** The method that the virtual or interface call {@code expr} runs on the object {@code o}. */
-  Optional<MethodSignature> target(AllocationNode o, AbstractInstanceInvokeExpr expr) {
-    FunctionalObject fo = answeringFunctionalObject(o, expr);
-    return fo != null
-        ? Optional.of(fo.dispatchedImplementation(view))
-        : dispatch(o.getType(), expr.getBase().getType(), expr.getMethodSignature());
   }
 
   /**
@@ -588,7 +569,7 @@ class Solver {
       PointsToAnalysis pta, MethodSignature source, AbstractInstanceInvokeExpr expr) {
     Set<MethodSignature> targets = new HashSet<>();
     for (AllocationNode o : pta.reachingObjects(expr.getBase(), source)) {
-      target(o, expr).ifPresent(targets::add);
+      virtualDispatch.target(o, expr).ifPresent(targets::add);
     }
     return targets;
   }
@@ -606,17 +587,32 @@ class Solver {
     }
   }
 
-  /**
-   * Resolves a virtual / interface call given the runtime type of the receiver and the static type
-   * of the receiver local, which the receiver must fit.
-   */
-  Optional<MethodSignature> dispatch(Type allocType, Type declaredType, MethodSignature calledSig) {
-    if (allocType instanceof ArrayType) {
-      // an array runs the methods of java.lang.Object
-      allocType = view.getIdentifierFactory().getClassType("java.lang.Object");
-    }
-    if (!(allocType instanceof ClassType ct)) return Optional.empty();
-    // resolves calledSig, then selects the method the receiver class runs; cached
-    return methodLookup.dispatch(ct, declaredType, calledSig).map(SootMethod::getSignature);
+  View getView() {
+    return view;
+  }
+
+  SparkOptions getSparkOptions() {
+    return sparkOptions;
+  }
+
+  /** The call graph that the PAG was built on, or in OTF mode, the one that was built */
+  CallGraph getCallGraph() {
+    return callGraph;
+  }
+
+  PAG getPag() {
+    return pag;
+  }
+
+  VirtualDispatch getVirtualDispatch() {
+    return virtualDispatch;
+  }
+
+  NodeFactory getNodeFactory() {
+    return nodeFactory;
+  }
+
+  IncrementalPointsToAnalysis getIncrementalAnalysis() {
+    return incrementalAnalysis;
   }
 }

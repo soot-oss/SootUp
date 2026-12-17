@@ -72,8 +72,10 @@ final class VirtualCalls {
   private static final int STOPPED = 0;
   private static final int CALLED = 1;
 
-  @NonNull private final Solver solver;
   @NonNull private final IncrementalPointsToAnalysis pointsTo;
+  @NonNull private final NodeFactory nodeFactory;
+  @NonNull private final MethodBoundaryNodes boundaryNodes;
+  @NonNull private final VirtualDispatch dispatcher;
   @NonNull private final OnTheFlyCallGraph callGraph;
 
   private final List<Site> sites = new ArrayList<>();
@@ -93,12 +95,24 @@ final class VirtualCalls {
   /**
    * Creates the resolver without any calls.
    *
-   * @param solver looks up the targets of calls, and provides the nodes
+   * @param pointsTo reports the objects that are new at the receivers, and gets the objects that
+   *     reach {@code this} of the targets
+   * @param nodeFactory gives the nodes of the receivers
+   * @param boundaryNodes gives the nodes of {@code this}, the parameters and the returned values of
+   *     the targets
+   * @param dispatcher finds the method that a call runs on an object
    * @param callGraph receives the calls that are found
    */
-  VirtualCalls(@NonNull Solver solver, @NonNull OnTheFlyCallGraph callGraph) {
-    this.solver = solver;
-    this.pointsTo = solver.getIncrementalAnalysis();
+  VirtualCalls(
+      @NonNull IncrementalPointsToAnalysis pointsTo,
+      @NonNull NodeFactory nodeFactory,
+      @NonNull MethodBoundaryNodes boundaryNodes,
+      @NonNull VirtualDispatch dispatcher,
+      @NonNull OnTheFlyCallGraph callGraph) {
+    this.pointsTo = pointsTo;
+    this.nodeFactory = nodeFactory;
+    this.boundaryNodes = boundaryNodes;
+    this.dispatcher = dispatcher;
     this.callGraph = callGraph;
     this.targets.add(null);
   }
@@ -123,8 +137,7 @@ final class VirtualCalls {
         calleeNumbers.computeIfAbsent(
             new Callee(expr.getBase().getType(), expr.getMethodSignature()),
             k -> calleeNumbers.size());
-    solver
-        .getNodeFactory()
+    nodeFactory
         .createNode(expr.getBase(), call.srcSig())
         .ifPresent(
             receiver -> {
@@ -202,7 +215,7 @@ final class VirtualCalls {
       return false;
     }
     MethodSignature method = targets.get(target);
-    FunctionalObject lambda = solver.answeringFunctionalObject(object, site.expr());
+    FunctionalObject lambda = dispatcher.answeringFunctionalObject(object, site.expr());
     int state = resolved.get(LongIntMap.pair(number, target));
     boolean isNew = state == LongIntMap.ABSENT;
     if (isNew) {
@@ -215,7 +228,7 @@ final class VirtualCalls {
       }
     }
     if (state == CALLED && site.visitor() != null && lambda == null) {
-      Optional<Boundary> callee = solver.getBoundaryNodes().of(method);
+      Optional<Boundary> callee = boundaryNodes.of(method);
       if (callee.isPresent()) {
         if (isNew) {
           site.visitor().installVirtualCallEdges(site.expr(), site.call().lhs(), callee.get());
@@ -238,7 +251,7 @@ final class VirtualCalls {
     long key = LongIntMap.pair(site.callee(), kind);
     int target = dispatch.get(key);
     if (target == LongIntMap.ABSENT) {
-      target = solver.target(object, site.expr()).map(this::targetNumber).orElse(NO_TARGET);
+      target = dispatcher.target(object, site.expr()).map(this::targetNumber).orElse(NO_TARGET);
       dispatch.putIfAbsent(key, target);
     }
     return target;

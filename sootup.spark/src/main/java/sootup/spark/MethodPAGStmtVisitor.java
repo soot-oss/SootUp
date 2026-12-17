@@ -24,8 +24,10 @@ package sootup.spark;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +39,7 @@ import lombok.experimental.FieldDefaults;
 import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
+import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import sootup.callgraph.AbstractCallGraphAlgorithm;
 import sootup.callgraph.CallGraph;
@@ -45,6 +48,7 @@ import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
 import sootup.callgraph.invokedynamic.DynamicInvokeTarget;
 import sootup.callgraph.invokedynamic.FunctionalObject;
 import sootup.callgraph.reflection.ReflectionModel;
+import sootup.core.jimple.basic.EquivKey;
 import sootup.core.jimple.common.Immediate;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
@@ -80,7 +84,6 @@ import sootup.spark.node.ValueToNodeConversionVisitor;
 public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   MethodSignature methodSignature;
-  PAG PAG;
   CallGraph callGraph;
   View view;
   NodeFactory nodeFactory;
@@ -99,12 +102,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   @Builder.Default Map<MethodSignature, List<FunctionalObject>> functionalObjects = Map.of();
 
-  /**
-   * The points-to analysis that gets the edges, or null to add them to the PAG only. Its PAG must
-   * be the one of this visitor.
-   */
+  /** The points-to analysis that gets the edges, and adds them to its PAG */
   @Getter(AccessLevel.NONE)
-  @Nullable IncrementalPointsToAnalysis pointsTo;
+  @NonNull IncrementalPointsToAnalysis pointsTo;
 
   /** The interfaces of the called methods, or null to compute them for this visitor only */
   @Getter(AccessLevel.NONE)
@@ -117,7 +117,26 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   /** CHA mode: the explicit calls of the method by their statement, see {@link #callsAt} */
   @Getter(AccessLevel.NONE)
-  Map<@Nullable InvokableStmt, List<CallGraph.Call>> callsByStmt = new HashMap<>();
+  Map<InvokableStmt, List<CallGraph.Call>> callsByStmt = new HashMap<>();
+
+  /**
+   * CHA mode: the explicit calls whose statement is not one of the method's, by an equivalent
+   * statement of the method, see {@link #callsAt}
+   */
+  @Getter(AccessLevel.NONE)
+  Map<EquivKey<Stmt>, List<CallGraph.Call>> callsByEquivalentStmt = new HashMap<>();
+
+  /**
+   * CHA mode: the explicit calls whose statement is not one of the method's and is equivalent to
+   * none of them, see {@link #callsAt}
+   */
+  @Getter(AccessLevel.NONE)
+  List<CallGraph.Call> unmatchedCalls = new ArrayList<>();
+
+  /** CHA mode: whether the calls have been sorted into the three collections above */
+  @Getter(AccessLevel.NONE)
+  @NonFinal
+  boolean callsSorted;
 
   /** Captured invoke site whose targets are decided by the OTF builder via points-to. */
   public record PendingVirtualCall(
@@ -133,7 +152,6 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   /** Bag of OTF-only collaborators; null in CHA mode. */
   public record OtfContext(
-      IncrementalPointsToAnalysis propagator,
       OnTheFlyCallGraph callGraph,
       List<PendingVirtualCall> otfPendingVirtualCalls,
       MethodLookup methodLookup) {}
@@ -207,15 +225,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
   }
 
-  /** Routes a PAG edge through the points-to analysis if there is one, plain PAG otherwise. */
+  /** Adds an edge to the PAG through the points-to analysis */
   private void addPagEdge(Node source, Node target) {
-    if (otfContext != null) {
-      otfContext.propagator().addEdge(source, target);
-    } else if (pointsTo != null) {
-      pointsTo.addEdge(source, target);
-    } else {
-      PAG.addEdge(source, target);
-    }
+    pointsTo.addEdge(source, target);
   }
 
   /**
@@ -244,8 +256,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
     Set<MethodSignature> lambdaTargets = new HashSet<>();
     if (expr instanceof AbstractInstanceInvokeExpr instanceExpr) {
-      for (CallGraph.Call call : callGraph.callsFrom(methodSignature)) {
-        if (!call.invokableStmt().equals(stmt)) continue;
+      for (CallGraph.Call call : callsAt(stmt)) {
         MethodSignature targetSig = call.targetMethodSignature();
         for (FunctionalObject fo : functionalObjects.getOrDefault(targetSig, List.of())) {
           if (fo.answers(expr.getMethodSignature(), view.getTypeHierarchy())) {
@@ -275,24 +286,56 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   /**
    * The explicit calls at the statement. A call graph that the client supplied may have been built
-   * on other instances of the statements; such calls may belong to every statement.
+   * on other instances of the statements, e.g. on another view, or on the body before reflective
+   * calls were made explicit. Such a call belongs to the statements that are equivalent to its own,
+   * as SootUp's call graph algorithms give equivalent statements the same targets. A call whose
+   * statement is equivalent to none belongs to every statement, which is sound but imprecise; this
+   * is logged. If the statements of the method are not known, calls are matched by identity only.
    */
   private List<CallGraph.Call> callsAt(InvokableStmt stmt) {
-    if (callsByStmt.isEmpty()) {
-      Set<Stmt> known = stmts == null ? Set.of() : new HashSet<>(stmts);
-      for (CallGraph.Call call : callGraph.callsFrom(methodSignature)) {
-        if (!call.isImplicit()) {
-          callsByStmt
-              .computeIfAbsent(
-                  known.contains(call.invokableStmt()) ? call.invokableStmt() : null,
-                  k -> new ArrayList<>())
-              .add(call);
-        }
-      }
+    if (!callsSorted) {
+      sortCalls();
     }
     List<CallGraph.Call> calls = new ArrayList<>(callsByStmt.getOrDefault(stmt, List.of()));
-    calls.addAll(callsByStmt.getOrDefault(null, List.of()));
+    calls.addAll(callsByEquivalentStmt.getOrDefault(new EquivKey<>(stmt), List.of()));
+    calls.addAll(unmatchedCalls);
     return calls;
+  }
+
+  /** Sorts the explicit calls of the method by their statements, see {@link #callsAt} */
+  private void sortCalls() {
+    callsSorted = true;
+    Set<Stmt> known = stmts == null ? null : Collections.newSetFromMap(new IdentityHashMap<>());
+    Set<EquivKey<Stmt>> equivalents = stmts == null ? null : new HashSet<>();
+    if (stmts != null) {
+      for (Stmt s : stmts) {
+        known.add(s);
+        equivalents.add(new EquivKey<>(s));
+      }
+    }
+    for (CallGraph.Call call : callGraph.callsFrom(methodSignature)) {
+      if (call.isImplicit()) {
+        continue;
+      }
+      InvokableStmt callStmt = call.invokableStmt();
+      if (known == null || known.contains(callStmt)) {
+        callsByStmt.computeIfAbsent(callStmt, k -> new ArrayList<>()).add(call);
+      } else if (equivalents.contains(new EquivKey<Stmt>(callStmt))) {
+        callsByEquivalentStmt
+            .computeIfAbsent(new EquivKey<>(callStmt), k -> new ArrayList<>())
+            .add(call);
+      } else {
+        unmatchedCalls.add(call);
+      }
+    }
+    if (!unmatchedCalls.isEmpty()) {
+      log.warn(
+          "{} call(s) of the call graph from {} have statements that are not in its body, e.g. {};"
+              + " they are bound at every call in the method",
+          unmatchedCalls.size(),
+          methodSignature,
+          unmatchedCalls.get(0).invokableStmt());
+    }
   }
 
   private void handleInvokeExprOtf(
@@ -373,7 +416,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     if (target.thisNode() != null) {
       nodeFactory
           .createNode(expr.getBase(), methodSignature)
-          .ifPresent(base -> otfContext.propagator().addReceiverEdge(base, target.thisNode()));
+          .ifPresent(base -> pointsTo.addReceiverEdge(base, target.thisNode()));
     }
     installArgumentAndResultEdges(expr, lhs, target);
   }

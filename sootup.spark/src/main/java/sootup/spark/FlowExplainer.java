@@ -73,7 +73,7 @@ final class FlowExplainer {
    */
   private record Visit(List<FlowStep> steps, @Nullable Visit next) {}
 
-  private final Solver solver;
+  private final VirtualDispatch dispatcher;
   private final PAG pag;
   private final IncrementalPointsToAnalysis solution;
 
@@ -83,11 +83,17 @@ final class FlowExplainer {
   /** The stores to each field, of whatever object */
   private final Map<FieldSignature, List<Edge>> stores = new HashMap<>();
 
-  /** Prepares explanations by indexing the edges of the PAG, which must be complete. */
-  FlowExplainer(@NonNull Solver solver) {
-    this.solver = solver;
-    this.pag = solver.getPag();
-    this.solution = solver.getIncrementalAnalysis();
+  /**
+   * Prepares explanations by indexing the edges of the PAG, which must be complete.
+   *
+   * @param solution the solved points-to sets of the PAG
+   * @param dispatcher finds the method that a virtual call runs on an object
+   */
+  FlowExplainer(
+      @NonNull IncrementalPointsToAnalysis solution, @NonNull VirtualDispatch dispatcher) {
+    this.dispatcher = dispatcher;
+    this.pag = solution.getPag();
+    this.solution = solution;
     pag.forEachEdge(
         (source, target, type) -> {
           Edge edge = new Edge(source, target, type);
@@ -221,7 +227,7 @@ final class FlowExplainer {
     }
     Type receiverType = pag.node(edge.source()).getType();
     MethodSignature method = pag.node(edge.target()).getContainingMethodSig();
-    return solver
+    return dispatcher
         .dispatch(object.getType(), receiverType, method)
         .filter(method::equals)
         .isPresent();

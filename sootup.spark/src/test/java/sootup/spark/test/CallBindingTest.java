@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import sootup.callgraph.CallGraph;
+import sootup.callgraph.ClassHierarchyAnalysisAlgorithm;
 import sootup.callgraph.reflection.TamiflexReflectionModel;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
@@ -169,6 +170,27 @@ public class CallBindingTest {
   public void callsOfOneSignatureAreKeptApart(boolean onTheFly) {
     PointsToAnalysis pta = analyze("CallSites", onTheFly);
     MethodSignature main = main("CallSites");
+    assertEquals(Set.of("java.lang.StringBuilder"), types(pta, main, "fromStrings"));
+    assertEquals(Set.of("java.lang.Object[]"), types(pta, main, "fromNumbers"));
+  }
+
+  /**
+   * A call graph built on another view has other instances of the statements. Its calls are bound
+   * at the equivalent statements, so the two calls stay apart as with Spark's own call graph.
+   */
+  @Test
+  public void callGraphOfAnotherViewIsMatchedByEquivalentStatements() {
+    JavaView otherView =
+        new JavaView(new JavaClassPathAnalysisInputLocation("src/test/resources/pta/binary"));
+    MethodSignature main = main("CallSites");
+    CallGraph otherCallGraph =
+        new ClassHierarchyAnalysisAlgorithm(otherView).initialize(List.of(main));
+    PointsToAnalysis pta =
+        Spark.builder()
+            .view(SparkTestUtil.view)
+            .callGraph(otherCallGraph)
+            .build()
+            .getPointsToAnalysis();
     assertEquals(Set.of("java.lang.StringBuilder"), types(pta, main, "fromStrings"));
     assertEquals(Set.of("java.lang.Object[]"), types(pta, main, "fromNumbers"));
   }

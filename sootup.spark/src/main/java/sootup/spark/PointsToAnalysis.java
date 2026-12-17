@@ -215,7 +215,7 @@ public class PointsToAnalysis {
       return node.equals(object) ? Optional.of(List.of()) : Optional.empty();
     }
     if (explainer == null) {
-      explainer = new FlowExplainer(solver);
+      explainer = new FlowExplainer(solution, solver.getVirtualDispatch());
     }
     return explainer.explain(node, object);
   }
