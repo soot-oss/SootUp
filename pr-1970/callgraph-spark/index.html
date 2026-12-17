@@ -1935,11 +1935,6 @@ fly, they configure the call graph that grows.</p>
 <td>Make assignment edges bidirectional, which turns the analysis into a unification-based (Steensgaard-style) one. Cheaper, much less precise</td>
 </tr>
 <tr>
-<td><code>simplifySccs</code></td>
-<td><code>false</code></td>
-<td><em>Deprecated, no effect.</em> Spark merges the variables of a cycle of assignments (a strongly connected component of the pointer assignment graph) by itself when it pays off. Soot only does so with <code>simplify-sccs</code></td>
-</tr>
-<tr>
 <td><code>parmsAsFields</code></td>
 <td><code>false</code></td>
 <td><em>Not implemented yet, no effect.</em> In Soot: model parameters as field-reference nodes</td>
@@ -1961,6 +1956,9 @@ fly, they configure the call graph that grows.</p>
 </tr>
 </tbody>
 </table>
+<p>Soot's <code>simplify-sccs</code> has no counterpart: Spark always merges the variables of a cycle of
+assignments (a strongly connected component of the pointer assignment graph), as they have equal
+points-to sets.</p>
 <p>For example, with one abstract object per type:</p>
 <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1</span>
 <span class="normal">2</span>
@@ -2060,7 +2058,11 @@ Soot's <code>vta</code> option (Variable Type Analysis).</p>
 </tr>
 </tbody>
 </table>
-<p><code>spark.getPag()</code> gives access to the pointer assignment graph itself. <code>PAGVisualizer</code> can render it.</p>
+<p><code>spark.getPag()</code> gives access to the pointer assignment graph itself. <code>PAGVisualizer</code> can render it.
+<code>getPag().getDelegate()</code> gives a copy of it as a graph, whose edges are labeled by their <code>EdgeType</code>:
+<code>ALLOCATION</code>, <code>ASSIGNMENT</code>, <code>STORE</code>, <code>LOAD</code>, and, on the fly, <code>RECEIVER</code> for the edge from the receiver
+of a virtual call to <code>this</code> of a target. A <code>RECEIVER</code> edge only passes on the objects that run this
+target.</p>
 <h3 id="why-does-a-variable-point-to-an-object">Why does a variable point to an object?</h3>
 <p><code>explain</code> gives a shortest way of the object to the variable as a list of <code>FlowStep</code>s. Each is an edge of
 the pointer assignment graph:</p>
@@ -2080,8 +2082,9 @@ the analysis slower.</p>
 <h3 id="objects">Objects</h3>
 <p>An abstract object stands for all run-time objects of one allocation site: a <code>new</code> expression, a lambda
 or method reference, or a constant. Equal constants are the same object, wherever they occur, as in Java:
-all occurrences of <code>"a"</code> are one object, and so are all occurrences of <code>A.class</code>. Their methods are
-called like those of other objects, e.g. <code>A.class.cast(o)</code>.</p>
+all occurrences of <code>"a"</code> are one object, and so are all occurrences of <code>A.class</code>. Such an object
+belongs to no method: its containing method is the global scope. Their methods are called like those
+of other objects, e.g. <code>A.class.cast(o)</code>.</p>
 <p>Variables only hold objects that fit their declared type. If a supertype of an object's class is not in
 the view, Spark assumes that the object fits, unless the classes that are known rule it out.</p>
 <p>On the fly, only those objects reach <code>this</code> of a method that really run the method: if the receiver of
