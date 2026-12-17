@@ -23,74 +23,36 @@ package sootup.spark;
  */
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Finds equal chunks of {@link ObjectSet}s, so that the sets can share them. Sets get equal chunks
  * independently of each other e.g. when the same objects pass the type masks of several nodes.
  *
- * <p>It is a hash set of chunks, which are compared by their contents, with open addressing and
- * linear probing: a chunk is stored in the slot that its hash code determines or, if another chunk
- * is there, in the next free one. The number of slots is a power of two, and at most half of them
- * are in use.
- *
- * <p>The chunks in the table must not change while it is in use.
+ * <p>The chunks are compared by their contents. They must not change while the table is in use; a
+ * table is only used for one search for equal chunks.
  */
 final class ChunkTable {
 
-  /** Open addressing; null for a free slot */
-  private long[][] slots = new long[1 << 10][];
+  /** A chunk that is compared by its contents */
+  private record Chunk(long[] words) {
 
-  /** The number of chunks in the table */
-  private int size = 0;
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Chunk other && Arrays.equals(words, other.words);
+    }
 
-  /**
-   * The chunk that stands for all chunks with the same objects: the first one that was given. If
-   * there is no equal chunk in the table, the given one is added and returned.
-   */
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(words);
+    }
+  }
+
+  private final Map<Chunk, long[]> table = new HashMap<>();
+
+  /** The first chunk that was asked for with these contents: the chunk itself, if it is new */
   long[] representative(long[] chunk) {
-    if (size * 2 >= slots.length) {
-      grow();
-    }
-    int slot = slotOf(chunk);
-    if (slots[slot] == null) {
-      slots[slot] = chunk;
-      size++;
-    }
-    return slots[slot];
-  }
-
-  /**
-   * Doubles the number of slots. As the slot of a chunk depends on their number, all chunks are
-   * inserted anew.
-   */
-  private void grow() {
-    long[][] old = slots;
-    slots = new long[old.length * 2][];
-    for (long[] chunk : old) {
-      if (chunk != null) {
-        slots[slotOf(chunk)] = chunk;
-      }
-    }
-  }
-
-  /**
-   * The slot with the chunk or an equal one, or the free slot where it belongs.
-   *
-   * <p>The hash code is computed from all words of the chunk. From the slot it determines, the
-   * search goes on slot by slot. It compares the references first, because the same chunk is often
-   * looked up many times, and the contents only if they differ.
-   */
-  private int slotOf(long[] chunk) {
-    long hash = 0;
-    for (long word : chunk) {
-      // spreads the bits: the words of a chunk often differ in few of them
-      hash = (hash ^ word) * 0x9E3779B97F4A7C15L;
-      hash ^= hash >>> 32;
-    }
-    int slot = (int) hash & (slots.length - 1);
-    while (slots[slot] != null && slots[slot] != chunk && !Arrays.equals(slots[slot], chunk)) {
-      slot = (slot + 1) & (slots.length - 1);
-    }
-    return slot;
+    return table.computeIfAbsent(new Chunk(chunk), Chunk::words);
   }
 }
