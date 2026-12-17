@@ -24,6 +24,7 @@ package sootup.spark;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -368,11 +369,17 @@ class Solver {
   }
 
   /**
-   * A builder for the visitor that adds the PAG edges of the method, with what both modes share.
-   * CHA mode adds the statements and the functional objects, OTF mode the {@link
-   * MethodPAGStmtVisitor.OtfContext}.
+   * The visitor that adds the PAG edges of the method, in both modes.
+   *
+   * @param stmts CHA mode: the statements of the method; null in OTF mode
+   * @param functionalObjects CHA mode: the functional objects of the call graph's methods
+   * @param otfContext OTF mode: what the visitor needs to grow the call graph; null in CHA mode
    */
-  private MethodPAGStmtVisitor.MethodPAGStmtVisitorBuilder visitor(MethodSignature method) {
+  private MethodPAGStmtVisitor visitor(
+      MethodSignature method,
+      @Nullable Collection<Stmt> stmts,
+      Map<MethodSignature, List<FunctionalObject>> functionalObjects,
+      MethodPAGStmtVisitor.@Nullable OtfContext otfContext) {
     return MethodPAGStmtVisitor.builder()
         .methodSignature(method)
         .callGraph(callGraph)
@@ -381,7 +388,11 @@ class Solver {
         .pointsTo(incrementalAnalysis)
         .boundaryNodes(boundaryNodes)
         .reflectionModel(reflectionModel)
-        .dynamicInvokeResolver(dynamicInvokeResolver);
+        .dynamicInvokeResolver(dynamicInvokeResolver)
+        .stmts(stmts)
+        .functionalObjects(functionalObjects)
+        .otfContext(otfContext)
+        .build();
   }
 
   private void buildMethodPAG(
@@ -389,10 +400,7 @@ class Solver {
     if (!method.hasBody()) return;
     Body body = takeBody(method);
     MethodPAGStmtVisitor stmtVisitor =
-        visitor(method.getSignature())
-            .stmts(body.getStmts())
-            .functionalObjects(functionalObjects)
-            .build();
+        visitor(method.getSignature(), body.getStmts(), functionalObjects, null);
     body.getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
   }
 
@@ -440,10 +448,11 @@ class Solver {
         // as in the call graph algorithms, before the body is visited
         CallFilter callFilter = otfCallGraph.callFilterOf(method);
         MethodPAGStmtVisitor visitor =
-            visitor(sig)
-                .otfContext(
-                    new MethodPAGStmtVisitor.OtfContext(otfCallGraph, pending, methodLookup))
-                .build();
+            visitor(
+                sig,
+                null,
+                Map.of(),
+                new MethodPAGStmtVisitor.OtfContext(otfCallGraph, pending, methodLookup));
         visitors.put(sig, visitor);
         Body body = takeBody(method);
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
