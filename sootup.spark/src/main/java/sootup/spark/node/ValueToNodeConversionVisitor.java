@@ -187,16 +187,16 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseClassConstant(@NonNull ClassConstant constant) {
-    // Class objects are only used to resolve reflective calls, which needs the on-the-fly mode
-    if (sparkOptions.isTypesForInvoke()
-        && sparkOptions.isOnFlyCallGraph()
-        && constant.isRefType()) {
-      String descriptor = constant.getValue();
+    // an object like any other: methods are called on it, e.g. A.class.cast(o), and reflective
+    // calls are resolved with it
+    String descriptor = constant.getValue();
+    if (constant.isRefType()) {
       // the value is a descriptor such as "Lpkg/Foo;": strip "L" and ";", and use dots
       String className = descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
       this.node = classObject(identifierFactory, identifierFactory.getClassType(className));
     } else {
-      ignore(constant);
+      // an array class: identified by its descriptor, as no reflective call instantiates it
+      this.node = classObjectWithSite(identifierFactory, descriptor);
     }
   }
 
@@ -207,6 +207,11 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
    */
   public static AllocationNode classObject(
       @NonNull IdentifierFactory identifierFactory, @NonNull ClassType representedClass) {
+    return classObjectWithSite(identifierFactory, representedClass);
+  }
+
+  private static AllocationNode classObjectWithSite(
+      IdentifierFactory identifierFactory, Object representedClass) {
     return AllocationNode.builder()
         .type(identifierFactory.getClassType("java.lang.Class"))
         .containingMethodSig(globalScope(identifierFactory))
@@ -564,7 +569,13 @@ public class ValueToNodeConversionVisitor extends AbstractValueVisitor {
 
   @Override
   public void caseStringConstant(@NonNull StringConstant constant) {
-    this.node = allocation(constant.getType());
+    // equal constants are one object in all methods (JLS 3.10.5): its site is the constant itself
+    this.node =
+        AllocationNode.builder()
+            .type(constant.getType())
+            .containingMethodSig(globalScope)
+            .allocationSite(sparkOptions.isTypesForSites() ? null : constant)
+            .build();
   }
 
   @Override

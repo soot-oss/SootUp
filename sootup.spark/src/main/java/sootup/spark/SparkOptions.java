@@ -37,14 +37,13 @@ public class SparkOptions {
    * Options that emulate Variable Type Analysis (Sundaresan et al., 2000), like Soot's {@code vta}
    * option: field-based ({@code ignoreBaseObjects}), one abstract object per type ({@code
    * typesForSites}), the points-to sets computed on a CHA call graph, which they then narrow (no
-   * {@code onFlyCallGraph}), and cycles of assignments collapsed ({@code simplifySccs}).
+   * {@code onFlyCallGraph}).
    */
   public static SparkOptions vta() {
     return SparkOptions.builder()
         .ignoreBaseObjects(true)
         .typesForSites(true)
         .onFlyCallGraph(false)
-        .simplifySccs(true)
         .build();
   }
 
@@ -60,20 +59,13 @@ public class SparkOptions {
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 
   /**
-   * Propagates the points-to set of each cycle of assignments once, for all its variables, like
-   * Soot's {@code simplify-sccs}. The results stay the same. As in Soot, only without {@code
-   * onFlyCallGraph}.
-   */
-  @Builder.Default boolean simplifySccs = false;
-
-  /**
    * In on-the-fly mode: resolve reflective calls with the objects that reach them, like Soot's
    * {@code types-for-invoke}. {@code Method.invoke} calls the public instance methods of the
    * receiver objects' types whose parameters fit the argument array, {@code Class.newInstance}
    * instantiates the classes whose {@code Class} objects reach it, and the {@code Class} objects of
-   * class constants, {@code Class.forName} with a constant name and {@code Object.getClass} are
-   * tracked. Without {@code onFlyCallGraph}, the call graph is complete before the points-to
-   * analysis runs, so this option has no effect.
+   * {@code Class.forName} with a constant name and {@code Object.getClass} are tracked, like those
+   * of class constants always are. Without {@code onFlyCallGraph}, the call graph is complete
+   * before the points-to analysis runs, so this option has no effect.
    */
   @Builder.Default boolean typesForInvoke = false;
 
