@@ -1,7 +1,7 @@
 import java.lang.invoke.*; import java.util.concurrent.atomic.*;
 /** Less common forms of the accesses in NativeFlows. Each case calls a method of E that is only reached if the object is found. */
 public class NativeEdgeCases {
-  static class E { void unsafeRead() {} void unsafeArray() {} void unsafeStatic() {} void handleRead() {} void handleArray() {} void handleStatic() {} void weakCompareAndSet() {} void unknownHandleOnArray() {} void castHandle() {} void objectArraycopy() {} void controlUnknownClass() {} void controlOwnClone() {} }
+  static class E { void unsafeRead() {} void unsafeArray() {} void unsafeStatic() {} void handleRead() {} void handleArray() {} void handleStatic() {} void weakCompareAndSet() {} void unknownHandleOnArray() {} void castHandle() {} void objectArraycopy() {} void controlUnknownClass() {} void controlOwnClone() {} void allocateInstance() {} }
   static class B implements Cloneable { E e; public B clone() { return new B(); } }
   static final sun.misc.Unsafe U; static final long OFF, SOFF, BASE, OFF2; static final VarHandle V, VS, VA, V2; static final AtomicReferenceFieldUpdater<NativeEdgeCases, E> W;
   volatile E u; static volatile E s; volatile E g; static volatile E sg; volatile E w; static Thread current;
@@ -38,5 +38,6 @@ public class NativeEdgeCases {
   static void c14() { B b = new B(); b.e = new E(); b.clone().e.controlOwnClone(); }
   static void c15(boolean f) { VarHandle h = f ? V : V2; h.set(new NativeEdgeCases(), new E()); }
   static void c16() { current = Thread.currentThread(); }
-  public static void main(String[] x) throws Exception { c1(); c2(); c3(); c4(); c5(); c6(); c7(); c8(VA); c9(); c10(); c11(); c12(); c13(); c14(); c15(x.length > 0); c16(); }
+  static void c17() throws Exception { ((E) U.allocateInstance(E.class)).allocateInstance(); }
+  public static void main(String[] x) throws Exception { c1(); c2(); c3(); c4(); c5(); c6(); c7(); c8(VA); c9(); c10(); c11(); c12(); c13(); c14(); c15(x.length > 0); c16(); c17(); }
 }

@@ -13,6 +13,7 @@ import sootup.core.jimple.Jimple;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.java.core.views.JavaView;
+import sootup.spark.NativeMethodModel;
 import sootup.spark.Spark;
 import sootup.spark.SparkOptions;
 
@@ -33,8 +34,8 @@ public class NativeMethodsTest {
         .view(view)
         .entryPoints(List.of(main))
         .callResolver(CallResolver.all())
-        .sparkOptions(
-            SparkOptions.builder().onFlyCallGraph(true).simulateNatives(simulateNatives).build())
+        .sparkOptions(SparkOptions.builder().onFlyCallGraph(true).build())
+        .nativeMethodModels(simulateNatives ? NativeMethodModel.jdk() : List.of())
         .build();
   }
 
@@ -68,8 +69,9 @@ public class NativeMethodsTest {
 
   /**
    * Reads, static fields and array elements through {@code Unsafe} and {@code VarHandle}, accessors
-   * reached through casts or parameters, and arrays declared as {@code Object}. Accessors whose
-   * field cannot be found are ignored, as is the {@code clone()} of a class that overrides it.
+   * reached through casts or parameters, arrays declared as {@code Object}, and {@code
+   * Unsafe.allocateInstance}. Accessors whose field cannot be found are ignored, as is the {@code
+   * clone()} of a class that overrides it.
    */
   @Test
   public void lessCommonAccesses() {
@@ -84,7 +86,8 @@ public class NativeMethodsTest {
             "weakCompareAndSet",
             "unknownHandleOnArray",
             "castHandle",
-            "objectArraycopy");
+            "objectArraycopy",
+            "allocateInstance");
     Set<String> missed = missed(SparkTestUtil.view, "NativeEdgeCases", "NativeEdgeCases$E", true);
     assertEquals(Set.of("controlUnknownClass", "controlOwnClone"), missed);
     assertTrue(

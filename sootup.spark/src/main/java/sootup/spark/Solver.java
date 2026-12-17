@@ -105,8 +105,7 @@ class Solver {
   /** OTF mode: the calls to static initializers that the statements of a method trigger */
   private StaticInitializerCalls staticInitializerCalls;
 
-  /** Null if JDK methods without a body are not modeled */
-  private NativeMethods nativeMethods;
+  private final NativeMethods nativeMethods;
 
   private ImplicitCallContext implicitCallContext;
 
@@ -145,6 +144,7 @@ class Solver {
       @NonNull ReflectionModel reflectionModel,
       @NonNull DynamicInvokeResolver dynamicInvokeResolver,
       @NonNull ImplicitCallModel implicitCallModel,
+      @NonNull List<NativeMethodModel> nativeMethodModels,
       @NonNull CallResolver callResolver,
       @NonNull VirtualCallResolver virtualCallResolver,
       boolean seedEntryPointClinits) {
@@ -162,9 +162,7 @@ class Solver {
     this.pag = new PAG(this.sparkOptions);
     this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
     this.nativeMethods =
-        this.sparkOptions.isSimulateNatives()
-            ? new NativeMethods(view, new NodeFactory(this.sparkOptions, view), this::body)
-            : null;
+        new NativeMethods(nativeMethodModels, view, new NodeFactory(this.sparkOptions, view));
     this.implicitCallContext =
         ImplicitCallContext.of(
             methodLookup,
@@ -328,6 +326,7 @@ class Solver {
   private void buildMethodPAG(
       SootMethod method, Map<MethodSignature, List<FunctionalObject>> functionalObjects) {
     if (!method.hasBody()) return;
+    Body body = body(method);
     MethodPAGStmtVisitor stmtVisitor =
         MethodPAGStmtVisitor.builder()
             .methodSignature(method.getSignature())
@@ -336,11 +335,12 @@ class Solver {
             .view(view)
             .nodeFactory(new NodeFactory(sparkOptions, view))
             .nativeMethods(nativeMethods)
+            .body(body)
             .reflectionModel(reflectionModel)
             .dynamicInvokeResolver(dynamicInvokeResolver)
             .functionalObjects(functionalObjects)
             .build();
-    body(method).getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
+    body.getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
   }
 
   /**
@@ -384,6 +384,7 @@ class Solver {
         SootMethod method = methodOpt.get();
         // as in the call graph algorithms, before the body is visited
         CallFilter callFilter = otfCallGraph.callFilterOf(method);
+        Body body = body(method);
         MethodPAGStmtVisitor visitor =
             MethodPAGStmtVisitor.builder()
                 .methodSignature(sig)
@@ -392,6 +393,7 @@ class Solver {
                 .view(view)
                 .nodeFactory(nodeFactory)
                 .nativeMethods(nativeMethods)
+                .body(body)
                 .otfContext(
                     new MethodPAGStmtVisitor.OtfContext(
                         incrementalAnalysis, otfCallGraph, pending, methodLookup))
@@ -399,7 +401,6 @@ class Solver {
                 .dynamicInvokeResolver(dynamicInvokeResolver)
                 .build();
         visitors.put(sig, visitor);
-        Body body = body(method);
         bodies.put(sig, body);
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
         addStaticInitializerCalls(method, body, callFilter, otfCallGraph);

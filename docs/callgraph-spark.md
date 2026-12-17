@@ -69,7 +69,6 @@ Every option, with its default:
 | `parmsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model parameters as field-reference nodes |
 | `returnsAsFields` | `false` | *Not implemented yet, no effect.* In Soot: model return values as field-reference nodes |
 | `mergeStringBuffer` | `true` | *Not implemented yet, no effect.* In Soot: one abstract object for all `StringBuffer`/`StringBuilder` allocations |
-| `simulateNatives` | `true` | Model the flow of objects through JDK methods without a body: field and array accesses by `Unsafe`, `VarHandle` and `AtomicReferenceFieldUpdater`, `System.arraycopy`, `Object.clone`, `Thread.currentThread`. Without it, the values of e.g. a `ConcurrentHashMap` are missing |
 
 For example, with one abstract object per type:
 
@@ -104,6 +103,10 @@ To get the points-to analysis as well as the call graph, use `Spark.builder()`:
 | `getPointsToMap()` | the raw PAG node → allocation sites map, for debugging |
 
 `spark.getPag()` gives access to the pointer assignment graph itself. `PAGVisualizer` can render it.
+
+### JDK methods without a body
+
+Spark loses objects that pass through JDK methods without a body to analyze, unless they are modeled: for example, a `ConcurrentHashMap` stores its entries with `Unsafe`. By default, `NativeMethodModel.jdk()` models accesses of fields and array elements through `Unsafe`, `VarHandle` and `AtomicReferenceFieldUpdater`, `Unsafe.allocateInstance`, `System.arraycopy`, `Object.clone` and `Thread.currentThread`, like Soot's `simulate-natives`. Choose others with `nativeMethodModels(...)` of `Spark.builder()` or of `SparkCallGraphConfig`; `List.of()` models none. The option `simulateNatives` has no effect.
 
 ### Using your own call graph
 
