@@ -36,7 +36,7 @@ import sootup.spark.node.AllocationNode;
 final class ObjectSetView extends AbstractSet<AllocationNode> {
 
   private final ObjectSet objects;
-  private final IncrementalPointsToAnalysis analysis;
+  private final NodeNumbering numbers;
 
   /** The number of objects, or -1 if they were not counted yet */
   private int size = -1;
@@ -45,11 +45,11 @@ final class ObjectSetView extends AbstractSet<AllocationNode> {
    * Creates a view.
    *
    * @param objects must not change anymore
-   * @param analysis translates between the numbers of objects and their nodes
+   * @param numbers translates between the numbers of objects and their nodes
    */
-  ObjectSetView(@NonNull ObjectSet objects, @NonNull IncrementalPointsToAnalysis analysis) {
+  ObjectSetView(@NonNull ObjectSet objects, @NonNull NodeNumbering numbers) {
     this.objects = objects;
-    this.analysis = analysis;
+    this.numbers = numbers;
   }
 
   /**
@@ -79,7 +79,7 @@ final class ObjectSetView extends AbstractSet<AllocationNode> {
     if (!(o instanceof AllocationNode node)) {
       return false;
     }
-    int object = analysis.objectIfPresent(node);
+    int object = numbers.objectIfPresent(node);
     return object >= 0 && objects.contains(object);
   }
 
@@ -102,7 +102,7 @@ final class ObjectSetView extends AbstractSet<AllocationNode> {
         if (next < 0) {
           throw new NoSuchElementException();
         }
-        AllocationNode node = analysis.objectNode(next);
+        AllocationNode node = numbers.objectNode(next);
         next = objects.next(next + 1);
         return node;
       }

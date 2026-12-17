@@ -75,7 +75,7 @@ final class FlowExplainer {
 
   private final VirtualDispatch dispatcher;
   private final PAG pag;
-  private final IncrementalPointsToAnalysis solution;
+  private final PointsToSolution solution;
 
   /** The edges to each node, except stores */
   private final Map<Integer, List<Edge>> incoming = new HashMap<>();
@@ -89,8 +89,7 @@ final class FlowExplainer {
    * @param solution the solved points-to sets of the PAG
    * @param dispatcher finds the method that a virtual call runs on an object
    */
-  FlowExplainer(
-      @NonNull IncrementalPointsToAnalysis solution, @NonNull VirtualDispatch dispatcher) {
+  FlowExplainer(@NonNull PointsToSolution solution, @NonNull VirtualDispatch dispatcher) {
     this.dispatcher = dispatcher;
     this.pag = solution.getPag();
     this.solution = solution;

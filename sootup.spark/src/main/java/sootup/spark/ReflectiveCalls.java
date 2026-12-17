@@ -295,7 +295,8 @@ class ReflectiveCalls {
     if (arguments instanceof Local) {
       Optional<Node> argumentsNode = nodeFactory.createNode(arguments, site.method());
       if (argumentsNode.isPresent()) {
-        pta.view(pta.pointsTo(pta.pointsTo(argumentsNode.get()), arrayElementField))
+        pta.solution()
+            .objectsOf(argumentsNode.get(), arrayElementField)
             .forEach(element -> argumentTypes.add(element.getType()));
       }
       // Without objects in the array, e.g. because the arguments come from outside the program,

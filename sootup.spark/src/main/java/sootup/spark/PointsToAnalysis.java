@@ -29,7 +29,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.NonNull;
-import org.graph4j.Digraph;
 import sootup.core.jimple.common.Value;
 import sootup.core.model.MemberResolution;
 import sootup.core.model.SootField;
@@ -37,7 +36,6 @@ import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.Type;
 import sootup.spark.node.AllocationNode;
-import sootup.spark.node.InstanceFieldRefNode;
 import sootup.spark.node.Node;
 
 /**
@@ -68,7 +66,7 @@ public class PointsToAnalysis {
 
   private final Solver solver;
   private final NodeFactory nodeFactory;
-  private final IncrementalPointsToAnalysis solution;
+  private final PointsToSolution solution;
 
   /** Created when it is asked for */
   private Map<Node, Set<AllocationNode>> pointsTo;
@@ -80,7 +78,7 @@ public class PointsToAnalysis {
     this.solver = solver;
     // the factory of the solver knows the objects of allocation expressions and constants
     this.nodeFactory = solver.getNodeFactory();
-    this.solution = solver.getIncrementalAnalysis();
+    this.solution = solver.getIncrementalAnalysis().solution();
   }
 
   /**
@@ -127,16 +125,9 @@ public class PointsToAnalysis {
             .<FieldSignature>map(SootField::getSignature)
             .orElse(field);
     if (solver.getSparkOptions().isIgnoreBaseObjects()) {
-      return solution.view(solution.pointsTo(nodeFactory.globalField(declared)));
+      return solution.objectsOf(nodeFactory.globalField(declared));
     }
-    ObjectSet numbers = new ObjectSet();
-    for (AllocationNode o : objects) {
-      int number = solution.objectIfPresent(o);
-      if (number >= 0) {
-        numbers.add(number);
-      }
-    }
-    return solution.view(solution.pointsTo(numbers, declared));
+    return solution.objectsOf(objects, declared);
   }
 
   /**
@@ -221,38 +212,11 @@ public class PointsToAnalysis {
   }
 
   private Set<AllocationNode> reachingObjectsOfNode(Node node) {
-    return node instanceof AllocationNode a
-        ? Collections.singleton(a)
-        : solution.view(numberedObjects(node));
-  }
-
-  private ObjectSet numberedObjects(Node node) {
-    if (node instanceof AllocationNode a) {
-      ObjectSet single = new ObjectSet();
-      int number = solution.objectIfPresent(a);
-      if (number >= 0) {
-        single.add(number);
-      }
-      return single;
-    }
-    if (node instanceof InstanceFieldRefNode ifr) {
-      return solution.pointsTo(solution.pointsTo(ifr.getBase()), ifr.getField());
-    }
-    return solution.pointsTo(node);
+    return solution.objectsOf(node);
   }
 
   private Set<Node> aliasesOfNode(Node node) {
-    ObjectSet targets = numberedObjects(node);
-    if (targets.isEmpty()) return Collections.emptySet();
-    Set<Node> result = new LinkedHashSet<>();
-    Digraph<Node, PAGEdge> pagGraph = solver.getPag().getDelegate();
-    for (int vIdx : pagGraph.vertices()) {
-      Node candidate = pagGraph.getVertexLabel(vIdx);
-      if (!candidate.equals(node) && targets.intersects(numberedObjects(candidate))) {
-        result.add(candidate);
-      }
-    }
-    return Collections.unmodifiableSet(result);
+    return solution.aliases(node);
   }
 
   private Set<Type> reachingTypesOfNode(Node node) {

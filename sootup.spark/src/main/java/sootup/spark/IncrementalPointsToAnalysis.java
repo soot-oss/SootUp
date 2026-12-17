@@ -22,51 +22,31 @@ package sootup.spark;
  * #L%
  */
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import sootup.core.signatures.FieldSignature;
-import sootup.core.types.ClassType;
 import sootup.spark.PAGEdge.EdgeType;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.InstanceFieldRefNode;
 import sootup.spark.node.Node;
-import sootup.spark.node.SyntheticClassType;
-import sootup.spark.node.ValueToNodeConversionVisitor;
 
 /**
  * The points-to sets of a {@link PAG} that grows. On-the-fly call graph construction needs them to
  * resolve virtual call sites. Edges are fed in via {@link #addEdge(Node, Node)} as the PAG grows;
  * {@link #propagate()} brings the points-to sets and the heap up to date with them.
  *
- * <p>This class translates between the nodes of the PAG and the numbers of the {@link
- * ConstraintSolver}, which does the work.
+ * <p>This class is the building side: it turns edges into constraints of the {@link
+ * ConstraintSolver}, which does the work, with the numbers of {@link NodeNumbering}. The query side
+ * is {@link #solution()}.
  */
 public class IncrementalPointsToAnalysis {
 
-  private static final int NONE = -1;
-
   private final PAG pag;
   private final ConstraintSolver solver;
-
-  /**
-   * By the number of a node in the PAG: the object of an allocation node, otherwise the node in the
-   * solver; or {@link #NONE}
-   */
-  private int[] solverNumbers = new int[1024];
-
-  /** The allocation nodes by the number of their object */
-  private AllocationNode[] objectNodes = new AllocationNode[1024];
-
-  private final Map<FieldSignature, Integer> fieldNumbers = new HashMap<>();
-
-  /** The variables that stand for an object that is stored directly into a field, by object */
-  private final Map<Integer, Integer> constantNodes = new HashMap<>();
+  private final NodeNumbering numbers;
+  private final PointsToSolution solution;
 
   public IncrementalPointsToAnalysis(@NonNull PAG pag) {
     this(pag, TypeFilter.NONE);
@@ -75,12 +55,20 @@ public class IncrementalPointsToAnalysis {
   IncrementalPointsToAnalysis(@NonNull PAG pag, @NonNull TypeFilter typeFilter) {
     this.pag = pag;
     this.solver = new ConstraintSolver(typeFilter);
-    Arrays.fill(solverNumbers, NONE);
+    this.numbers = new NodeNumbering(pag, solver);
+    this.solution = new PointsToSolution(pag, solver, numbers);
   }
 
   public PAG getPag() {
     return pag;
   }
+
+  /** What the nodes point to */
+  @NonNull PointsToSolution solution() {
+    return solution;
+  }
+
+  // ---- building ----
 
   /**
    * Adds an edge to the underlying PAG. Its effect on the points-to sets and the heap is complete
@@ -121,25 +109,29 @@ public class IncrementalPointsToAnalysis {
   /** Adds the constraint of the edge of the PAG to the solver */
   private void addConstraint(int source, int target) {
     switch (pag.edgeType(source, target)) {
-      case ALLOCATION -> solver.addObject(solverNode(target), object(source));
-      case ASSIGNMENT -> solver.addCopy(solverNode(source), solverNode(target));
+      case ALLOCATION -> solver.addObject(numbers.set(target), numbers.object(source));
+      case ASSIGNMENT -> solver.addCopy(numbers.set(source), numbers.set(target));
       case STORE -> {
         InstanceFieldRefNode ref = (InstanceFieldRefNode) pag.node(target);
         int stored =
             pag.node(source) instanceof AllocationNode
-                ? constantNode(object(source))
-                : solverNode(source);
-        solver.addStore(solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), stored);
+                ? numbers.setOfObject(numbers.object(source))
+                : numbers.set(source);
+        solver.addStore(base(ref), numbers.field(ref.getField()), stored);
       }
       case LOAD -> {
         InstanceFieldRefNode ref = (InstanceFieldRefNode) pag.node(source);
-        solver.addLoad(
-            solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), solverNode(target));
+        solver.addLoad(base(ref), numbers.field(ref.getField()), numbers.set(target));
       }
       case RECEIVER -> {
         // passes on no objects by itself, see addReceiverEdge
       }
     }
+  }
+
+  /** The set of the base of the field reference */
+  private int base(InstanceFieldRefNode ref) {
+    return numbers.set(pag.numberOf(ref.getBase()));
   }
 
   /** Brings the points-to sets and the heap up to date with the edges added so far */
@@ -155,97 +147,14 @@ public class IncrementalPointsToAnalysis {
     solver.mergeCycles();
   }
 
-  /** The objects that the node points to now; later changes do not affect the returned set */
-  public Set<AllocationNode> reachingObjects(@NonNull Node n) {
-    if (n instanceof AllocationNode a) {
-      return Collections.singleton(a);
-    }
-    return view(pointsTo(n).copy());
-  }
-
-  /**
-   * The points-to sets as they are now, of all nodes that point to an object. Nodes that the solver
-   * has merged, as they are in a cycle of assignments, share one set.
-   */
-  public Map<Node, Set<AllocationNode>> getPointsTo() {
-    Map<Node, Set<AllocationNode>> result = new LinkedHashMap<>();
-    Map<Integer, Set<AllocationNode>> shared = new HashMap<>();
-    for (int i = 0; i < pag.nodeCount(); i++) {
-      Node node = pag.node(i);
-      if (node instanceof AllocationNode
-          || node instanceof InstanceFieldRefNode
-          || i >= solverNumbers.length
-          || solverNumbers[i] == NONE) {
-        continue;
-      }
-      ObjectSet objects = solver.pointsTo(solverNumbers[i]);
-      if (!objects.isEmpty()) {
-        result.put(
-            node, shared.computeIfAbsent(solver.find(solverNumbers[i]), k -> view(objects.copy())));
-      }
-    }
-    return Collections.unmodifiableMap(result);
-  }
-
-  /** The points-to sets of the fields of all objects as they are now */
-  public Map<HeapKey, Set<AllocationNode>> getHeap() {
-    Map<Integer, FieldSignature> fields = new HashMap<>();
-    fieldNumbers.forEach((field, number) -> fields.put(number, field));
-    Map<HeapKey, Set<AllocationNode>> result = new HashMap<>();
-    solver.forEachCell(
-        (object, field, cell) -> {
-          ObjectSet objects = solver.pointsTo(cell);
-          if (!objects.isEmpty()) {
-            result.put(new HeapKey(objectNodes[object], fields.get(field)), view(objects.copy()));
-          }
-        });
-    return Collections.unmodifiableMap(result);
-  }
-
-  // ---- for the on-the-fly call graph and the queries ----
-
-  /** The numbered objects that the node points to; must not be changed */
-  @NonNull ObjectSet pointsTo(@NonNull Node node) {
-    int number = pag.numberIfPresent(node);
-    if (number < 0 || number >= solverNumbers.length || solverNumbers[number] == NONE) {
-      return new ObjectSet();
-    }
-    return solver.pointsTo(solverNumbers[number]);
-  }
-
-  /** The numbered objects that the field of the objects points to */
-  @NonNull ObjectSet pointsTo(@NonNull ObjectSet objects, @NonNull FieldSignature field) {
-    ObjectSet result = new ObjectSet();
-    Integer fieldNumber = fieldNumbers.get(field);
-    if (fieldNumber != null) {
-      for (int o = objects.next(0); o >= 0; o = objects.next(o + 1)) {
-        int cell = solver.cellIfPresent(o, fieldNumber);
-        if (cell >= 0) {
-          result.addAll(solver.pointsTo(cell));
-        }
-      }
-    }
-    return result;
-  }
-
-  /** Whether the field of the object {@code base} points to the object {@code object} */
-  boolean fieldPointsTo(int base, @NonNull FieldSignature field, int object) {
-    Integer fieldNumber = fieldNumbers.get(field);
-    int cell = fieldNumber == null ? NONE : solver.cellIfPresent(base, fieldNumber);
-    return cell >= 0 && solver.pointsTo(cell).contains(object);
-  }
-
-  @NonNull Set<AllocationNode> view(@NonNull ObjectSet objects) {
-    return new ObjectSetView(objects, this);
-  }
-
+  /** Adds the objects to the points-to set of the node, as far as its type allows */
   void addObjects(@NonNull Node node, @NonNull ObjectSet objects) {
-    solver.addObjects(solverNode(pag.numberOf(node)), objects);
+    solver.addObjects(numbers.set(pag.numberOf(node)), objects);
   }
 
   /** Reports the objects that the receiver points to with {@link #reportReceivers} */
   void addCallSite(@NonNull Node receiver, int site) {
-    solver.addCallSite(solverNode(pag.numberOf(receiver)), site);
+    solver.addCallSite(numbers.set(pag.numberOf(receiver)), site);
   }
 
   /** Reports the objects that are new at the receivers of call sites since the last time */
@@ -258,74 +167,32 @@ public class IncrementalPointsToAnalysis {
     return solver.objects().typeNumberOf(object);
   }
 
+  /** The allocation node of the object */
   @NonNull AllocationNode objectNode(int object) {
-    return objectNodes[object];
+    return numbers.objectNode(object);
   }
 
-  /** The number of the object, or -1 if it is unknown */
-  int objectIfPresent(@NonNull AllocationNode node) {
-    int number = pag.numberIfPresent(node);
-    return number < 0 || number >= solverNumbers.length ? NONE : solverNumbers[number];
-  }
+  // ---- queries, see PointsToSolution ----
 
-  // ---- numbers ----
-
-  private int solverNode(int number) {
-    ensureNumber(number);
-    if (solverNumbers[number] == NONE) {
-      solverNumbers[number] = solver.newNode(pag.node(number).getType());
+  /** The objects that the node points to now; later changes do not affect the returned set */
+  public Set<AllocationNode> reachingObjects(@NonNull Node n) {
+    if (n instanceof AllocationNode a) {
+      return Set.of(a);
     }
-    return solverNumbers[number];
+    return solution.view(solution.pointsTo(n).copy());
   }
 
-  private int object(int number) {
-    ensureNumber(number);
-    if (solverNumbers[number] == NONE) {
-      AllocationNode node = (AllocationNode) pag.node(number);
-      int object =
-          solver
-              .objects()
-              .newObject(
-                  node.getType(),
-                  node.getType() instanceof ClassType type
-                      && type.getFullyQualifiedName().equals("java.lang.String"));
-      if (object >= objectNodes.length) {
-        objectNodes = Arrays.copyOf(objectNodes, Math.max(object + 1, objectNodes.length * 2));
-      }
-      objectNodes[object] = node;
-      solverNumbers[number] = object;
-    }
-    return solverNumbers[number];
+  /**
+   * The points-to sets as they are now, of all nodes that point to an object. Nodes that the solver
+   * has merged, as they are in a cycle of assignments, share one set.
+   */
+  public Map<Node, Set<AllocationNode>> getPointsTo() {
+    return solution.getPointsTo();
   }
 
-  private void ensureNumber(int number) {
-    if (number >= solverNumbers.length) {
-      int length = solverNumbers.length;
-      solverNumbers = Arrays.copyOf(solverNumbers, Math.max(number + 1, length * 2));
-      Arrays.fill(solverNumbers, length, solverNumbers.length, NONE);
-    }
-  }
-
-  private int constantNode(int object) {
-    return constantNodes.computeIfAbsent(
-        object,
-        o -> {
-          int node = solver.newNode(objectNodes[o].getType());
-          solver.addObject(node, o);
-          return node;
-        });
-  }
-
-  private int field(FieldSignature field) {
-    return fieldNumbers.computeIfAbsent(
-        field,
-        f -> {
-          if (f.getDeclClassType().equals(SyntheticClassType.GLOBAL)
-              && f.getName().equals(ValueToNodeConversionVisitor.ARRAY_ELEMENT_FIELD_NAME)) {
-            solver.setArrayElementField(fieldNumbers.size());
-          }
-          return fieldNumbers.size();
-        });
+  /** The points-to sets of the fields of all objects as they are now */
+  public Map<HeapKey, Set<AllocationNode>> getHeap() {
+    return solution.getHeap();
   }
 
   public record HeapKey(AllocationNode obj, FieldSignature field) {
