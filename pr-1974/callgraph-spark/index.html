@@ -984,6 +984,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#jdk-methods-without-a-body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JDK methods without a body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#using-your-own-call-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1720,6 +1731,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#jdk-methods-without-a-body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        JDK methods without a body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#using-your-own-call-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1848,8 +1870,7 @@ configure the CHA graph. In on-the-fly mode they are not used, and Spark current
 <span class="normal"> 9</span>
 <span class="normal">10</span>
 <span class="normal">11</span>
-<span class="normal">12</span>
-<span class="normal">13</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="n">SparkOptions</span><span class="w"> </span><span class="n">options</span><span class="w"> </span><span class="o">=</span>
+<span class="normal">12</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="n">SparkOptions</span><span class="w"> </span><span class="n">options</span><span class="w"> </span><span class="o">=</span>
 <span class="w">    </span><span class="n">SparkOptions</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
 <span class="w">        </span><span class="p">.</span><span class="na">onFlyCallGraph</span><span class="p">(</span><span class="kc">true</span><span class="p">)</span><span class="w"> </span><span class="c1">// grow the call graph with the points-to sets (default: false)</span>
 <span class="w">        </span><span class="p">.</span><span class="na">ignoreBaseObjects</span><span class="p">(</span><span class="kc">false</span><span class="p">)</span><span class="w"> </span><span class="c1">// true: field-based instead of field-sensitive</span>
@@ -1860,7 +1881,6 @@ configure the CHA graph. In on-the-fly mode they are not used, and Spark current
 <span class="w">        </span><span class="p">.</span><span class="na">parmsAsFields</span><span class="p">(</span><span class="kc">false</span><span class="p">)</span>
 <span class="w">        </span><span class="p">.</span><span class="na">returnsAsFields</span><span class="p">(</span><span class="kc">false</span><span class="p">)</span>
 <span class="w">        </span><span class="p">.</span><span class="na">mergeStringBuffer</span><span class="p">(</span><span class="kc">true</span><span class="p">)</span>
-<span class="w">        </span><span class="p">.</span><span class="na">simulateNatives</span><span class="p">(</span><span class="kc">true</span><span class="p">)</span>
 <span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
 </code></pre></div></td></tr></table></div>
 <table>
@@ -1911,11 +1931,6 @@ configure the CHA graph. In on-the-fly mode they are not used, and Spark current
 <td><code>mergeStringBuffer</code></td>
 <td><code>true</code></td>
 <td><em>Not implemented yet, no effect.</em> In Soot: one abstract object for all <code>StringBuffer</code>/<code>StringBuilder</code> allocations</td>
-</tr>
-<tr>
-<td><code>simulateNatives</code></td>
-<td><code>true</code></td>
-<td>Model the flow of objects through JDK methods without a body: field and array accesses by <code>Unsafe</code>, <code>VarHandle</code> and <code>AtomicReferenceFieldUpdater</code>, <code>System.arraycopy</code>, <code>Object.clone</code>, <code>Thread.currentThread</code>. Without it, the values of e.g. a <code>ConcurrentHashMap</code> are missing</td>
 </tr>
 </tbody>
 </table>
@@ -2011,6 +2026,8 @@ CHA-seeded graph, like Soot's <code>vta</code> option (Variable Type Analysis).<
 </tbody>
 </table>
 <p><code>spark.getPag()</code> gives access to the pointer assignment graph itself. <code>PAGVisualizer</code> can render it.</p>
+<h3 id="jdk-methods-without-a-body">JDK methods without a body</h3>
+<p>Spark loses objects that pass through JDK methods without a body to analyze, unless they are modeled: for example, a <code>ConcurrentHashMap</code> stores its entries with <code>Unsafe</code>. By default, <code>NativeMethodModel.jdk()</code> models accesses of fields and array elements through <code>Unsafe</code>, <code>VarHandle</code> and <code>AtomicReferenceFieldUpdater</code>, <code>Unsafe.allocateInstance</code>, <code>System.arraycopy</code>, <code>Object.clone</code> and <code>Thread.currentThread</code>, like Soot's <code>simulate-natives</code>. Choose others with <code>nativeMethodModels(...)</code> of <code>Spark.builder()</code> or of <code>SparkCallGraphConfig</code>; <code>List.of()</code> models none. The option <code>simulateNatives</code> has no effect.</p>
 <h3 id="using-your-own-call-graph">Using your own call graph</h3>
 <p>In the default mode, you can pass a call graph you have already built, e.g. a CHA graph with your own
 <code>&lt;clinit&gt;</code> or scoping settings:</p>
