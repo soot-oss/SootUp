@@ -109,6 +109,10 @@ To get the points-to analysis as well as the call graph, use `Spark.builder()`:
 | `explain(value, method, object)` | the steps that bring `object` from where it is created to `value`, for debugging |
 
 `spark.getPag()` gives access to the pointer assignment graph itself. `PAGVisualizer` can render it.
+`getPag().getDelegate()` gives a copy of it as a graph, whose edges are labeled by their `EdgeType`:
+`ALLOCATION`, `ASSIGNMENT`, `STORE`, `LOAD`, and, on the fly, `RECEIVER` for the edge from the receiver
+of a virtual call to `this` of a target. A `RECEIVER` edge only passes on the objects that run this
+target.
 
 ### Why does a variable point to an object?
 
@@ -127,8 +131,9 @@ the analysis slower.
 
 An abstract object stands for all run-time objects of one allocation site: a `new` expression, a lambda
 or method reference, or a constant. Equal constants are the same object, wherever they occur, as in Java:
-all occurrences of `"a"` are one object, and so are all occurrences of `A.class`. Their methods are
-called like those of other objects, e.g. `A.class.cast(o)`.
+all occurrences of `"a"` are one object, and so are all occurrences of `A.class`. Such an object
+belongs to no method: its containing method is the global scope. Their methods are called like those
+of other objects, e.g. `A.class.cast(o)`.
 
 Variables only hold objects that fit their declared type. If a supertype of an object's class is not in
 the view, Spark assumes that the object fits, unless the classes that are known rule it out.
