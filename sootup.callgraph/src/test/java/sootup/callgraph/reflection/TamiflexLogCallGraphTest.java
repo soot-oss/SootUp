@@ -325,4 +325,43 @@ public class TamiflexLogCallGraphTest {
         model.resolve(c, c.getBody()).getStmts().stream()
             .anyMatch(s -> s.toString().contains("= new tfx.HandleInvoke$Item")));
   }
+
+  private List<String> resolvedStmts(MethodSignature method) {
+    SootMethod m = view.getMethod(method).get();
+    return model.resolve(m, m.getBody()).getStmts().stream().map(Object::toString).toList();
+  }
+
+  @Test
+  public void methodHandleOfBoundInterfaceMethod() {
+    // bindTo: the log has the declared interface method, which is called on the merged arguments
+    MethodSignature caller = handleCaller("boundGreet", "java.lang.String", HANDLE);
+    assertOnlyWithModel(
+        main("HandleInvoke"), caller, sig("HandleInvoke$Impl", "greet", "java.lang.String"), false);
+    assertTrue(
+        resolvedStmts(caller).stream()
+            .anyMatch(
+                s ->
+                    s.contains("= interfaceinvoke")
+                        && s.contains("<tfx.HandleInvoke$Greeter: java.lang.String greet()>")),
+        "the result of the target is kept");
+  }
+
+  @Test
+  public void methodHandleWithDroppedArguments() {
+    // more arguments than the target takes: each argument may reach each parameter
+    MethodSignature caller = handleCaller("dropped", "void", HANDLE);
+    MethodSignature target = handleCaller("target", "void", "java.lang.String");
+    assertOnlyWithModel(main("HandleInvoke"), caller, target, false);
+    List<String> stmts = resolvedStmts(caller);
+    assertTrue(stmts.stream().anyMatch(s -> s.startsWith("anyArg/") && s.endsWith("= \"a\"")));
+    assertTrue(stmts.stream().anyMatch(s -> s.startsWith("anyArg/") && s.endsWith("= \"b\"")));
+  }
+
+  @Test
+  public void methodHandleInvokeThatWasNotRecorded() {
+    MethodSignature caller = handleCaller("notRun", "void", HANDLE);
+    assertTrue(cg(main("HandleInvoke"), false, model).containsMethod(caller));
+    assertFalse(
+        resolvedStmts(caller).stream().anyMatch(s -> s.contains("tfx.HandleInvoke: void target")));
+  }
 }

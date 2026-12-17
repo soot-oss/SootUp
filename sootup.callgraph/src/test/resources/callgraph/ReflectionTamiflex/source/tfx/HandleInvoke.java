@@ -52,5 +52,35 @@ public class HandleInvoke {
     MethodHandle used = l.findVirtual(Item.class, "used", noArgs);
     virtual(used, new SubItem());
     bound(used.bindTo(new SubItem()));
+    MethodHandle greet = l.findVirtual(Greeter.class, "greet", MethodType.methodType(String.class));
+    boundGreet(greet.bindTo(new Impl()));
+    dropped(MethodHandles.dropArguments(target, 0, String.class));
+    if (args.length > 99) {
+      notRun(target);
+    }
+  }
+
+  // Added after the cases above, so that their line numbers in refl.log stay the same
+
+  interface Greeter {
+    String greet();
+  }
+
+  static class Impl implements Greeter {
+    public String greet() {
+      return "hi";
+    }
+  }
+
+  static String boundGreet(MethodHandle h) throws Throwable {
+    return (String) h.invokeExact();
+  }
+
+  static void dropped(MethodHandle h) throws Throwable {
+    h.invokeExact("a", "b");
+  }
+
+  static void notRun(MethodHandle h) throws Throwable {
+    h.invokeExact("c");
   }
 }

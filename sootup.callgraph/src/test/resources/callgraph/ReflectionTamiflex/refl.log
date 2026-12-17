@@ -323,3 +323,5 @@ MethodHandle.invoke;<tfx.HandleInvoke$Item: void used()>;tfx.HandleInvoke.bound;
 MethodHandle.invoke;<tfx.HandleInvoke$SubItem: void used()>;tfx.HandleInvoke.virtual;27;isAccessible=true;
 MethodHandle.invoke;<tfx.HandleInvoke: void target(java.lang.String)>;tfx.HandleInvoke.staticExact;23;isAccessible=true;
 MethodHandle.invoke;<tfx.HandleInvoke: void target(java.lang.String)>;tfx.HandleInvoke.withArguments;39;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke$Greeter: java.lang.String greet()>;tfx.HandleInvoke.boundGreet;76;isAccessible=true;
+MethodHandle.invoke;<tfx.HandleInvoke: void target(java.lang.String)>;tfx.HandleInvoke.dropped;80;isAccessible=true;
