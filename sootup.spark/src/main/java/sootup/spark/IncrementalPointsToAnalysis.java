@@ -68,9 +68,6 @@ public class IncrementalPointsToAnalysis {
   /** The variables that stand for an object that is stored directly into a field, by object */
   private final Map<Integer, Integer> constantNodes = new HashMap<>();
 
-  /** The edges added by {@link #addReceiverEdge}: 1 if they pass no objects, 0 if they do by now */
-  private final LongIntMap receiverEdges = new LongIntMap();
-
   public IncrementalPointsToAnalysis(@NonNull PAG pag) {
     this(pag, TypeFilter.NONE);
   }
@@ -93,58 +90,56 @@ public class IncrementalPointsToAnalysis {
    */
   public boolean addEdge(@NonNull Node src, @NonNull Node tgt) {
     EdgeType type = PAG.edgeType(src, tgt);
-    if (type == null) {
-      return false;
-    }
-    int source = pag.numberOf(src);
-    int target = pag.numberOf(tgt);
-    if (!pag.addEdge(source, target, type) && !becomesAssignment(source, target)) {
-      return false;
-    }
-    switch (type) {
-      case ALLOCATION -> solver.addObject(solverNode(target), object(source));
-      case ASSIGNMENT -> {
-        solver.addCopy(solverNode(source), solverNode(target));
-        if (pag.getOptions().isSimpleEdgesBidirectional()) {
-          solver.addCopy(solverNode(target), solverNode(source));
-        }
-      }
-      case STORE -> {
-        InstanceFieldRefNode ref = (InstanceFieldRefNode) tgt;
-        int stored =
-            src instanceof AllocationNode ? constantNode(object(source)) : solverNode(source);
-        solver.addStore(solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), stored);
-      }
-      case LOAD -> {
-        InstanceFieldRefNode ref = (InstanceFieldRefNode) src;
-        solver.addLoad(
-            solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), solverNode(target));
-      }
-    }
-    return true;
+    return type != null && addEdge(pag.numberOf(src), pag.numberOf(tgt), type);
   }
 
   /**
-   * Adds the edge from the receiver of a virtual call to {@code this} of a target to the PAG, but
-   * lets no objects flow along it: the receiver can point to objects that run other methods. The
-   * objects that run the target are added with {@link #addObjects}.
+   * Adds the edge from the receiver of a virtual call to {@code this} of a target to the PAG, as a
+   * {@link EdgeType#RECEIVER} edge: no objects flow along it, as the receiver can point to objects
+   * that run other methods. The objects that run the target are added with {@link #addObjects}.
    */
   void addReceiverEdge(@NonNull Node receiver, @NonNull Node thisNode) {
-    if (pag.getOptions().isSimpleEdgesBidirectional()) {
-      // asks for equal points-to sets on both sides of an assignment
-      addEdge(receiver, thisNode);
-      return;
-    }
-    int source = pag.numberOf(receiver);
-    int target = pag.numberOf(thisNode);
-    if (pag.addEdge(source, target, EdgeType.ASSIGNMENT)) {
-      receiverEdges.putIfAbsent(LongIntMap.pair(source, target), 1);
-    }
+    addEdge(pag.numberOf(receiver), pag.numberOf(thisNode), EdgeType.RECEIVER);
   }
 
-  /** Whether the edge is a receiver edge so far, and is now also an assignment */
-  private boolean becomesAssignment(int source, int target) {
-    return receiverEdges.replace(LongIntMap.pair(source, target), 1, 0);
+  /**
+   * Adds the edge to the PAG, and the constraints of the edges that the PAG added, or that became
+   * assignments: with {@code simpleEdgesBidirectional}, the PAG adds the reverse of an assignment
+   * as well.
+   */
+  private boolean addEdge(int source, int target, EdgeType type) {
+    int added = pag.addEdge(source, target, type);
+    if ((added & PAG.FORWARD) != 0) {
+      addConstraint(source, target);
+    }
+    if ((added & PAG.BACKWARD) != 0) {
+      addConstraint(target, source);
+    }
+    return added != 0;
+  }
+
+  /** Adds the constraint of the edge of the PAG to the solver */
+  private void addConstraint(int source, int target) {
+    switch (pag.edgeType(source, target)) {
+      case ALLOCATION -> solver.addObject(solverNode(target), object(source));
+      case ASSIGNMENT -> solver.addCopy(solverNode(source), solverNode(target));
+      case STORE -> {
+        InstanceFieldRefNode ref = (InstanceFieldRefNode) pag.node(target);
+        int stored =
+            pag.node(source) instanceof AllocationNode
+                ? constantNode(object(source))
+                : solverNode(source);
+        solver.addStore(solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), stored);
+      }
+      case LOAD -> {
+        InstanceFieldRefNode ref = (InstanceFieldRefNode) pag.node(source);
+        solver.addLoad(
+            solverNode(pag.numberOf(ref.getBase())), field(ref.getField()), solverNode(target));
+      }
+      case RECEIVER -> {
+        // passes on no objects by itself, see addReceiverEdge
+      }
+    }
   }
 
   /** Brings the points-to sets and the heap up to date with the edges added so far */
@@ -238,14 +233,6 @@ public class IncrementalPointsToAnalysis {
     Integer fieldNumber = fieldNumbers.get(field);
     int cell = fieldNumber == null ? NONE : solver.cellIfPresent(base, fieldNumber);
     return cell >= 0 && solver.pointsTo(cell).contains(object);
-  }
-
-  /**
-   * Whether the edge between the nodes with the numbers was added by {@link #addReceiverEdge} and
-   * is no assignment as well, i.e. it does not pass on all objects
-   */
-  boolean isReceiverEdge(int source, int target) {
-    return receiverEdges.get(LongIntMap.pair(source, target)) == 1;
   }
 
   @NonNull Set<AllocationNode> view(@NonNull ObjectSet objects) {

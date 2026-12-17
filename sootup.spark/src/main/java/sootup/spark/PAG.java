@@ -23,6 +23,7 @@ package sootup.spark;
  */
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,11 +40,22 @@ import sootup.spark.node.StaticFieldRefNode;
 import sootup.spark.node.VariableNode;
 
 /**
- * The pointer assignment graph. It numbers the nodes and stores the edges compactly; {@link
- * #getDelegate()} gives them as a graph for inspection.
+ * The pointer assignment graph. It numbers the nodes and stores each edge once, with its type;
+ * {@link #getDelegate()} gives them as a graph for inspection.
  */
 @Slf4j
 public class PAG {
+
+  /** {@link #addEdge(int, int, EdgeType)} added the edge from the source to the target */
+  static final int FORWARD = 1;
+
+  /**
+   * {@link #addEdge(int, int, EdgeType)} added the reverse of an assignment, from the target to the
+   * source, which passes on objects as well
+   */
+  static final int BACKWARD = 2;
+
+  private static final EdgeType[] EDGE_TYPES = EdgeType.values();
 
   private final SparkOptions options;
 
@@ -53,13 +65,16 @@ public class PAG {
   /** (source, target) of each edge, to the ordinal of its type */
   private final LongIntMap edgeTypes = new LongIntMap();
 
-  /** The edges in the order in which they were added: source, target */
-  private final IntList edges = new IntList();
+  /**
+   * Counts the changes of the edges, so that {@link #delegate} can tell whether it is up to date
+   */
+  private int changes = 0;
 
-  /** Created when it is asked for, and then extended by the edges that are new */
+  /** The graph that {@link #getDelegate()} gave last, or null */
   private @Nullable Digraph<Node, PAGEdge> delegate;
 
-  private int edgesInDelegate = 0;
+  /** The value of {@link #changes} when {@link #delegate} was created */
+  private int changesInDelegate = -1;
 
   public PAG(@NonNull SparkOptions options) {
     this.options = options;
@@ -75,38 +90,39 @@ public class PAG {
     void accept(int source, int target, EdgeType type);
   }
 
-  /** Gives all edges in the order in which they were added. */
+  /** Gives all edges, in no particular order. */
   void forEachEdge(@NonNull EdgeConsumer consumer) {
-    for (int i = 0; i < edges.size(); i += 2) {
-      int source = edges.get(i);
-      int target = edges.get(i + 1);
-      consumer.accept(
-          source, target, EdgeType.values()[edgeTypes.get(LongIntMap.pair(source, target))]);
-    }
+    edgeTypes.forEach((source, target, type) -> consumer.accept(source, target, EDGE_TYPES[type]));
   }
 
   /**
-   * The nodes that have edges, and the edges, as a graph. Changing the graph does not change the
-   * PAG.
+   * The nodes that have edges, and the edges, as a graph. It is a copy, which is created again when
+   * the PAG has changed since the last call: changing it does not change the PAG, and later changes
+   * of the PAG do not change it.
    */
   @NonNull
   public Digraph<Node, PAGEdge> getDelegate() {
-    if (delegate == null) {
-      delegate = GraphBuilder.empty().buildDigraph();
-    }
-    for (; edgesInDelegate < edges.size(); edgesInDelegate += 2) {
-      int source = edges.get(edgesInDelegate);
-      int target = edges.get(edgesInDelegate + 1);
-      EdgeType type = EdgeType.values()[edgeTypes.get(LongIntMap.pair(source, target))];
-      delegate.addLabeledEdge(vertex(source), vertex(target), PAGEdge.of(type));
+    if (delegate == null || changesInDelegate != changes) {
+      Digraph<Node, PAGEdge> graph = GraphBuilder.empty().buildDigraph();
+      int[] vertices = new int[nodes.size()];
+      Arrays.fill(vertices, -1);
+      forEachEdge(
+          (source, target, type) ->
+              graph.addLabeledEdge(
+                  vertex(graph, vertices, source),
+                  vertex(graph, vertices, target),
+                  PAGEdge.of(type)));
+      delegate = graph;
+      changesInDelegate = changes;
     }
     return delegate;
   }
 
-  private int vertex(int number) {
-    Node node = nodes.get(number);
-    int vertex = delegate.findVertex(node);
-    return vertex == -1 ? delegate.addLabeledVertex(node) : vertex;
+  private int vertex(Digraph<Node, PAGEdge> graph, int[] vertices, int number) {
+    if (vertices[number] == -1) {
+      vertices[number] = graph.addLabeledVertex(nodes.get(number));
+    }
+    return vertices[number];
   }
 
   /**
@@ -117,27 +133,53 @@ public class PAG {
    */
   public boolean addEdge(Node source, Node target) {
     EdgeType type = edgeType(source, target);
-    return type != null && addEdge(numberOf(source), numberOf(target), type);
+    return type != null && addEdge(numberOf(source), numberOf(target), type) != 0;
   }
 
   /**
-   * With {@code simpleEdgesBidirectional}, the reverse edge is added along with the edge, so the
-   * edge alone tells whether the pair is new.
+   * Adds the edge, unless the PAG has it already. A {@link EdgeType#RECEIVER} edge becomes an
+   * {@link EdgeType#ASSIGNMENT} when the assignment is added as well. With {@code
+   * simpleEdgesBidirectional}, receiver edges are assignments, as the option asks for equal
+   * points-to sets on both sides, and each edge is also added in reverse. Only the reverse of an
+   * assignment passes on objects; the others show the option in {@link #getDelegate()}.
+   *
+   * @return which of the edges are new or have become assignments: {@link #FORWARD} and {@link
+   *     #BACKWARD} or-ed together, or 0 for none
    */
-  boolean addEdge(int source, int target, @NonNull EdgeType type) {
+  int addEdge(int source, int target, @NonNull EdgeType type) {
     // a = a changes no points-to set; the digraph has no self-loops
-    if (source == target
-        || !edgeTypes.putIfAbsent(LongIntMap.pair(source, target), type.ordinal())) {
-      return false;
+    if (source == target) {
+      return 0;
     }
-    edges.add(source);
-    edges.add(target);
-    if (options.isSimpleEdgesBidirectional()
-        && edgeTypes.putIfAbsent(LongIntMap.pair(target, source), type.ordinal())) {
-      edges.add(target);
-      edges.add(source);
+    boolean bidirectional = options.isSimpleEdgesBidirectional();
+    if (bidirectional && type == EdgeType.RECEIVER) {
+      type = EdgeType.ASSIGNMENT;
     }
-    return true;
+    int added = put(source, target, type) ? FORWARD : 0;
+    if (added != 0) {
+      changes++;
+    }
+    if (bidirectional && put(target, source, type)) {
+      changes++;
+      if (type == EdgeType.ASSIGNMENT) {
+        added |= BACKWARD;
+      }
+    }
+    return added;
+  }
+
+  /** Adds the edge, or turns a receiver edge into an assignment; whether either happened */
+  private boolean put(int source, int target, EdgeType type) {
+    long key = LongIntMap.pair(source, target);
+    return edgeTypes.putIfAbsent(key, type.ordinal())
+        || (type == EdgeType.ASSIGNMENT
+            && edgeTypes.replace(key, EdgeType.RECEIVER.ordinal(), type.ordinal()));
+  }
+
+  /** The type of the edge between the nodes with the numbers, or null if there is none */
+  @Nullable EdgeType edgeType(int source, int target) {
+    int type = edgeTypes.get(LongIntMap.pair(source, target));
+    return type == LongIntMap.ABSENT ? null : EDGE_TYPES[type];
   }
 
   /** The type of the edge between the nodes, or null if no edge can connect them */

@@ -34,7 +34,12 @@ public class PAGEdge {
     ALLOCATION,
     ASSIGNMENT,
     STORE,
-    LOAD
+    LOAD,
+    /**
+     * From the receiver of a virtual call to {@code this} of a target. Unlike an assignment, it
+     * passes on only the objects that run this target, as others run other methods.
+     */
+    RECEIVER
   }
 
   private final EdgeType edgeType;

@@ -222,7 +222,7 @@ final class FlowExplainer {
     if (!holds(edge.source(), number)) {
       return false;
     }
-    if (!solution.isReceiverEdge(edge.source(), edge.target())) {
+    if (edge.type() != EdgeType.RECEIVER) {
       return true;
     }
     Type receiverType = pag.node(edge.source()).getType();

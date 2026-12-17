@@ -35,6 +35,7 @@ import sootup.java.core.views.JavaView;
 import sootup.spark.Engine;
 import sootup.spark.IncrementalPointsToAnalysis;
 import sootup.spark.PAG;
+import sootup.spark.PAGEdge;
 import sootup.spark.PointsToAnalysis;
 import sootup.spark.Spark;
 import sootup.spark.SparkOptions;
@@ -105,7 +106,10 @@ public class CallBindingTest {
         types(pta, main("ReceiverObjects"), "fromEither"));
   }
 
-  /** The graph still shows that the receiver flows to {@code this}, though only in part. */
+  /**
+   * The graph still shows that the receiver flows to {@code this}, though only in part: as an edge
+   * of type {@code RECEIVER}.
+   */
   @Test
   public void receiverEdgeIsInThePag() {
     Spark spark =
@@ -124,7 +128,9 @@ public class CallBindingTest {
       var target = graph.getVertexLabel(edge.target());
       found |=
           base.equals(target.getContainingMethodSig())
-              && main("ReceiverObjects").equals(source.getContainingMethodSig());
+              && main("ReceiverObjects").equals(source.getContainingMethodSig())
+              && graph.getEdgeLabel(edge.source(), edge.target()).getEdgeType()
+                  == PAGEdge.EdgeType.RECEIVER;
     }
     assertTrue(found);
   }
