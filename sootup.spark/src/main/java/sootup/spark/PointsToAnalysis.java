@@ -84,13 +84,12 @@ public class PointsToAnalysis {
   }
 
   /**
-   * Builds a {@code PointsToAnalysis} over the PAG of {@code solver}. If the PAG has not yet been
-   * built, {@link Solver#solve()} is invoked first.
+   * Builds a {@code PointsToAnalysis} over the PAG of {@code solver}. {@link Solver#solve()} is
+   * invoked first, unless it was already; an empty PAG is no sign for that, as a program may create
+   * no objects.
    */
   static PointsToAnalysis fromSolver(@NonNull Solver solver) {
-    if (solver.getPag().nodeCount() == 0) {
-      solver.solve();
-    }
+    solver.solve();
     return new PointsToAnalysis(solver);
   }
 

@@ -67,7 +67,7 @@ import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.PrimitiveType;
 import sootup.core.views.View;
-import sootup.spark.MethodInterfaces.MethodInterface;
+import sootup.spark.MethodBoundaryNodes.Boundary;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.LambdaAllocationNode;
 import sootup.spark.node.Node;
@@ -109,7 +109,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   /** The interfaces of the called methods, or null to compute them for this visitor only */
   @Getter(AccessLevel.NONE)
   @NonFinal
-  @Nullable MethodInterfaces methodInterfaces;
+  @Nullable MethodBoundaryNodes boundaryNodes;
 
   /** CHA mode: the statements of the method, or null if they are not known */
   @Getter(AccessLevel.NONE)
@@ -350,7 +350,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   public void installCallEdges(
       AbstractInvokeExpr expr, Optional<Value> lhs, MethodSignature targetMethodSig) {
-    methodInterface(targetMethodSig)
+    boundary(targetMethodSig)
         .ifPresent(
             target -> {
               if (expr instanceof AbstractInstanceInvokeExpr instanceExpr
@@ -369,7 +369,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    * on, as it knows what each object dispatches to.
    */
   void installVirtualCallEdges(
-      AbstractInstanceInvokeExpr expr, Optional<Value> lhs, MethodInterface target) {
+      AbstractInstanceInvokeExpr expr, Optional<Value> lhs, Boundary target) {
     if (target.thisNode() != null) {
       nodeFactory
           .createNode(expr.getBase(), methodSignature)
@@ -379,7 +379,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
   }
 
   private void installArgumentAndResultEdges(
-      AbstractInvokeExpr expr, Optional<Value> lhs, MethodInterface target) {
+      AbstractInvokeExpr expr, Optional<Value> lhs, Boundary target) {
     for (int i = 0; i < expr.getArgCount(); i++) {
       installArgumentEdge(expr.getArg(i), target.parameter(i));
     }
@@ -394,7 +394,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
   }
 
-  private void installResultEdges(Optional<Value> lhs, MethodInterface target) {
+  private void installResultEdges(Optional<Value> lhs, Boundary target) {
     if (!target.returnValues().isEmpty()) {
       lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
           .ifPresent(
@@ -415,7 +415,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
       InvokableStmt stmt,
       FunctionalObject fo,
       MethodSignature targetMethodSig) {
-    MethodInterface target = methodInterface(targetMethodSig).orElse(null);
+    Boundary target = boundary(targetMethodSig).orElse(null);
     if (target == null) return;
     for (int j = 0; j < expr.getArgCount(); j++) {
       installArgumentEdge(expr.getArg(j), parameterNode(target, fo.samArgumentIndex(j)));
@@ -463,24 +463,24 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   private void installCaptureEdges(
       JDynamicInvokeExpr expr, DynamicInvokeTarget target, MethodSignature targetMethodSig) {
-    MethodInterface targetInterface = methodInterface(targetMethodSig).orElse(null);
-    if (targetInterface == null) return;
+    Boundary targetBoundary = boundary(targetMethodSig).orElse(null);
+    if (targetBoundary == null) return;
     for (int i = 0; i < expr.getArgCount(); i++) {
       installArgumentEdge(
-          expr.getArg(i), parameterNode(targetInterface, target.captureParameterIndex(i)));
+          expr.getArg(i), parameterNode(targetBoundary, target.captureParameterIndex(i)));
     }
   }
 
   /** The node of parameter {@code index}, or of the receiver for {@code RECEIVER}. */
-  private static @Nullable Node parameterNode(MethodInterface target, int index) {
+  private static @Nullable Node parameterNode(Boundary target, int index) {
     return index == DynamicInvokeTarget.RECEIVER ? target.thisNode() : target.parameter(index);
   }
 
-  private Optional<MethodInterface> methodInterface(MethodSignature method) {
-    if (methodInterfaces == null) {
-      methodInterfaces = new MethodInterfaces(view, nodeFactory, this::body);
+  private Optional<Boundary> boundary(MethodSignature method) {
+    if (boundaryNodes == null) {
+      boundaryNodes = new MethodBoundaryNodes(view, nodeFactory, this::body);
     }
-    return methodInterfaces.of(method);
+    return boundaryNodes.of(method);
   }
 
   private Body body(SootMethod method) {

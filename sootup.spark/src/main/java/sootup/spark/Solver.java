@@ -37,6 +37,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import sootup.callgraph.CallGraph;
@@ -128,13 +129,22 @@ class Solver {
   private IncrementalPointsToAnalysis incrementalAnalysis;
 
   private NodeFactory nodeFactory;
-  private MethodInterfaces methodInterfaces;
+  private MethodBoundaryNodes boundaryNodes;
 
   /**
    * The bodies of the methods that calls have been bound to, or that have been searched for
    * functional objects, but that are not processed themselves yet, see {@link #takeBody}
    */
   private Map<MethodSignature, Body> unprocessedBodies = new HashMap<>();
+
+  /**
+   * The methods whose bodies {@link #takeBody} has given out. Reading such a body again would
+   * create new statements, which no longer match those that the PAG and the call graph refer to.
+   */
+  private final Set<MethodSignature> processedMethods = new HashSet<>();
+
+  /** Whether {@link #solve()} was invoked: the PAG is built only once */
+  @NonFinal private boolean solved;
 
   /**
    * The defaults of the parameters are those of {@link SparkBuilder}.
@@ -167,7 +177,7 @@ class Solver {
     this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
     this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
     this.nodeFactory = new NodeFactory(this.sparkOptions, view);
-    this.methodInterfaces = new MethodInterfaces(view, this.nodeFactory, this::body);
+    this.boundaryNodes = new MethodBoundaryNodes(view, this.nodeFactory, this::body);
     this.implicitCallContext =
         ImplicitCallContext.of(
             methodLookup,
@@ -231,7 +241,15 @@ class Solver {
     }
   }
 
+  /**
+   * Builds the PAG, and in OTF mode the call graph, and solves the points-to sets. Only the first
+   * invocation does so: building the PAG again would read the bodies again, see {@link #takeBody}.
+   */
   void solve() {
+    if (solved) {
+      return;
+    }
+    solved = true;
     if (sparkOptions.isOnFlyCallGraph()) {
       solveOnTheFly();
     } else {
@@ -325,6 +343,12 @@ class Solver {
 
   /** The body of the method with the calls that the models make explicit; kept for later */
   private Body body(SootMethod method) {
+    if (processedMethods.contains(method.getSignature())) {
+      throw new IllegalStateException(
+          "The body of "
+              + method.getSignature()
+              + " was processed already and must not be read again");
+    }
     return unprocessedBodies.computeIfAbsent(
         method.getSignature(),
         k ->
@@ -334,12 +358,13 @@ class Solver {
 
   /**
    * The body of the method in order to process it, which happens once. What calls need of it is
-   * kept in {@link #methodInterfaces}, so the body itself is not needed afterwards.
+   * kept in {@link #boundaryNodes}, so the body itself is not needed afterwards.
    */
   private Body takeBody(SootMethod method) {
-    methodInterfaces.of(method.getSignature());
+    boundaryNodes.of(method.getSignature());
     Body body = body(method);
     unprocessedBodies.remove(method.getSignature());
+    processedMethods.add(method.getSignature());
     return body;
   }
 
@@ -355,7 +380,7 @@ class Solver {
             .view(view)
             .nodeFactory(nodeFactory)
             .pointsTo(incrementalAnalysis)
-            .methodInterfaces(methodInterfaces)
+            .boundaryNodes(boundaryNodes)
             .stmts(body.getStmts())
             .reflectionModel(reflectionModel)
             .dynamicInvokeResolver(dynamicInvokeResolver)
@@ -417,7 +442,7 @@ class Solver {
                         incrementalAnalysis, otfCallGraph, pending, methodLookup))
                 .reflectionModel(reflectionModel)
                 .dynamicInvokeResolver(dynamicInvokeResolver)
-                .methodInterfaces(methodInterfaces)
+                .boundaryNodes(boundaryNodes)
                 .build();
         visitors.put(sig, visitor);
         Body body = takeBody(method);

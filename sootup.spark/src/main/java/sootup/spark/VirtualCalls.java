@@ -37,7 +37,7 @@ import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
 import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.Type;
-import sootup.spark.MethodInterfaces.MethodInterface;
+import sootup.spark.MethodBoundaryNodes.Boundary;
 import sootup.spark.MethodPAGStmtVisitor.PendingVirtualCall;
 import sootup.spark.Solver.CallSite;
 import sootup.spark.node.AllocationNode;
@@ -215,7 +215,7 @@ final class VirtualCalls {
       }
     }
     if (state == CALLED && site.visitor() != null && lambda == null) {
-      Optional<MethodInterface> callee = solver.getMethodInterfaces().of(method);
+      Optional<Boundary> callee = solver.getBoundaryNodes().of(method);
       if (callee.isPresent()) {
         if (isNew) {
           site.visitor().installVirtualCallEdges(site.expr(), site.call().lhs(), callee.get());
