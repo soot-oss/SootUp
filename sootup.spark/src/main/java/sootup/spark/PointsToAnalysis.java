@@ -399,6 +399,7 @@ public class PointsToAnalysis {
   }
 
   private Set<AllocationNode> ptsOf(Node n) {
+    if (n instanceof AllocationNode a) return Collections.singleton(a);
     Set<AllocationNode> s = pointsTo.get(representative(n));
     return s == null ? Collections.emptySet() : s;
   }
