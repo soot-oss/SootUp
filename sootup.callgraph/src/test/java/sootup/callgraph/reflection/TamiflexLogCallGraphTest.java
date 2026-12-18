@@ -265,4 +265,103 @@ public class TamiflexLogCallGraphTest {
                         && c.getValue().equals("Ltfx/PluginB;")));
     assertOnlyWithModel(main("ForName3"), sig("PluginB", "<init>", "void"), false);
   }
+
+  private MethodSignature handleCaller(String name, String ret, String... params) {
+    return sig("HandleInvoke", name, ret, params);
+  }
+
+  private static final String HANDLE = "java.lang.invoke.MethodHandle";
+
+  @Test
+  public void methodHandleOfStaticMethod() {
+    MethodSignature target = handleCaller("target", "void", "java.lang.String");
+    for (boolean rta : new boolean[] {false, true}) {
+      assertOnlyWithModel(
+          main("HandleInvoke"), handleCaller("staticExact", "void", HANDLE), target, rta);
+      assertOnlyWithModel(
+          main("HandleInvoke"), handleCaller("withArguments", "void", HANDLE), target, rta);
+    }
+  }
+
+  @Test
+  public void methodHandleOfConstructor() {
+    assertOnlyWithModel(
+        main("HandleInvoke"),
+        handleCaller("construct", "tfx.HandleInvoke$Item", HANDLE),
+        sig("HandleInvoke$Item", "<init>", "void"),
+        false);
+  }
+
+  @Test
+  public void methodHandleOfInstanceMethod() {
+    MethodSignature used = sig("HandleInvoke$SubItem", "used", "void");
+    assertOnlyWithModel(
+        main("HandleInvoke"),
+        handleCaller("virtual", "void", HANDLE, "tfx.HandleInvoke$Item"),
+        used,
+        false);
+    // the receiver is bound to the handle, so the log has the declared method Item.used
+    assertOnlyWithModel(main("HandleInvoke"), handleCaller("bound", "void", HANDLE), used, false);
+  }
+
+  @Test
+  public void methodHandleThatIsNeverInvoked() {
+    assertFalse(
+        cg(main("HandleInvoke"), false, model)
+            .containsMethod(handleCaller("neverInvoked", "void")));
+  }
+
+  @Test
+  public void methodHandleInvokeKeepsArgumentsAndResult() {
+    SootMethod m = view.getMethod(handleCaller("staticExact", "void", HANDLE)).get();
+    assertTrue(
+        model.resolve(m, m.getBody()).getStmts().stream()
+            .anyMatch(
+                s ->
+                    s.toString()
+                        .contains("tfx.HandleInvoke: void target(java.lang.String)>(\"x\")")));
+    SootMethod c = view.getMethod(handleCaller("construct", "tfx.HandleInvoke$Item", HANDLE)).get();
+    assertTrue(
+        model.resolve(c, c.getBody()).getStmts().stream()
+            .anyMatch(s -> s.toString().contains("= new tfx.HandleInvoke$Item")));
+  }
+
+  private List<String> resolvedStmts(MethodSignature method) {
+    SootMethod m = view.getMethod(method).get();
+    return model.resolve(m, m.getBody()).getStmts().stream().map(Object::toString).toList();
+  }
+
+  @Test
+  public void methodHandleOfBoundInterfaceMethod() {
+    // bindTo: the log has the declared interface method, which is called on the merged arguments
+    MethodSignature caller = handleCaller("boundGreet", "java.lang.String", HANDLE);
+    assertOnlyWithModel(
+        main("HandleInvoke"), caller, sig("HandleInvoke$Impl", "greet", "java.lang.String"), false);
+    assertTrue(
+        resolvedStmts(caller).stream()
+            .anyMatch(
+                s ->
+                    s.contains("= interfaceinvoke")
+                        && s.contains("<tfx.HandleInvoke$Greeter: java.lang.String greet()>")),
+        "the result of the target is kept");
+  }
+
+  @Test
+  public void methodHandleWithDroppedArguments() {
+    // more arguments than the target takes: each argument may reach each parameter
+    MethodSignature caller = handleCaller("dropped", "void", HANDLE);
+    MethodSignature target = handleCaller("target", "void", "java.lang.String");
+    assertOnlyWithModel(main("HandleInvoke"), caller, target, false);
+    List<String> stmts = resolvedStmts(caller);
+    assertTrue(stmts.stream().anyMatch(s -> s.startsWith("anyArg/") && s.endsWith("= \"a\"")));
+    assertTrue(stmts.stream().anyMatch(s -> s.startsWith("anyArg/") && s.endsWith("= \"b\"")));
+  }
+
+  @Test
+  public void methodHandleInvokeThatWasNotRecorded() {
+    MethodSignature caller = handleCaller("notRun", "void", HANDLE);
+    assertTrue(cg(main("HandleInvoke"), false, model).containsMethod(caller));
+    assertFalse(
+        resolvedStmts(caller).stream().anyMatch(s -> s.contains("tfx.HandleInvoke: void target")));
+  }
 }
