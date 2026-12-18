@@ -1541,6 +1541,12 @@ public class AsmMethodSource extends JSRInlinerAdapter implements BodySource {
     Type typeHint =
         (valueType instanceof UnknownType) ? AsmUtil.primitiveTypeFromOpcode(op) : valueType;
     Local local = getOrCreateLocal(insn.var, insn, typeHint);
+    if (opr.stackLocal == null
+        && operandStack.getStack().stream().anyMatch(other -> other == opr)
+        && !isImmediatelyConsumedDuplicate(opr, insn, dword)) {
+      // Pin even constants and locals so a later store cannot move back to the producer.
+      opr.getOrAssignValueToStackLocal();
+    }
     AbstractDefinitionStmt as;
     if (opr.stackLocal == null) {
       // Can skip creating a new stack local for the operand
@@ -1559,6 +1565,28 @@ public class AsmMethodSource extends JSRInlinerAdapter implements BodySource {
     // so the following call adds a `$stackLocalX = $local` statement
     // to persist the old value when necessary.
     addReadOperandAssignments(local);
+  }
+
+  private static boolean isImmediatelyConsumedDuplicate(
+      Operand operand, VarInsnNode store, boolean dword) {
+    // Adjacent producer, DUP and store leave exactly one copy on top. A label between
+    // instructions could introduce another predecessor or change exception handlers.
+    AbstractInsnNode dup = store.getPrevious();
+    if (dup != operand.insn.getNext() || dup.getOpcode() != (dword ? DUP2 : DUP)) {
+      return false;
+    }
+    AbstractInsnNode next = store.getNext();
+    int op = next.getOpcode();
+    if (next instanceof MethodInsnNode call) {
+      return op != INVOKESTATIC || org.objectweb.asm.Type.getArgumentCount(call.desc) > 0;
+    }
+    return (op >= IADD && op <= LXOR)
+        || (op >= IFEQ && op <= IF_ACMPNE)
+        || op == IFNULL
+        || op == IFNONNULL
+        || op == MONITORENTER
+        || op == MONITOREXIT
+        || (op >= IRETURN && op <= ARETURN);
   }
 
   private void convertVarInsn(@NonNull VarInsnNode insn) {
