@@ -22,6 +22,7 @@ package sootup.spark;
  * #L%
  */
 
+import java.util.List;
 import org.jspecify.annotations.NonNull;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.CallGraphConfig;
@@ -54,11 +55,15 @@ public final class SparkCallGraphConfig implements CallGraphConfig {
 
   @NonNull private final CommonCallGraphSettings common;
   @NonNull private final SparkOptions sparkOptions;
+  @NonNull private final List<NativeMethodModel> nativeMethodModels;
 
   private SparkCallGraphConfig(
-      @NonNull CommonCallGraphSettings common, @NonNull SparkOptions sparkOptions) {
+      @NonNull CommonCallGraphSettings common,
+      @NonNull SparkOptions sparkOptions,
+      @NonNull List<NativeMethodModel> nativeMethodModels) {
     this.common = common;
     this.sparkOptions = sparkOptions;
+    this.nativeMethodModels = nativeMethodModels;
   }
 
   /** Entry point for {@code CallGraphConfigBuilder.into(SparkCallGraphConfig::from)}. */
@@ -77,6 +82,7 @@ public final class SparkCallGraphConfig implements CallGraphConfig {
               .view(common.getView())
               .entryPoints(common.getEntryPoints())
               .sparkOptions(sparkOptions)
+              .nativeMethodModels(nativeMethodModels)
               .reflectionModel(common.getReflectionModel())
               .dynamicInvokeResolver(common.getDynamicInvokeResolver())
               .implicitCallModel(common.getImplicitCallModel())
@@ -100,6 +106,7 @@ public final class SparkCallGraphConfig implements CallGraphConfig {
               .view(common.getView())
               .callGraph(cha)
               .sparkOptions(sparkOptions)
+              .nativeMethodModels(nativeMethodModels)
               .reflectionModel(common.getReflectionModel())
               .dynamicInvokeResolver(common.getDynamicInvokeResolver())
               .build();
@@ -111,6 +118,7 @@ public final class SparkCallGraphConfig implements CallGraphConfig {
 
     @NonNull private final CommonCallGraphSettings common;
     @NonNull private SparkOptions sparkOptions = SparkOptions.defaultOptions();
+    @NonNull private List<NativeMethodModel> nativeMethodModels = NativeMethodModel.jdk();
 
     Builder(@NonNull CommonCallGraphSettings common) {
       this.common = common;
@@ -122,9 +130,16 @@ public final class SparkCallGraphConfig implements CallGraphConfig {
       return this;
     }
 
+    /** See {@link SparkBuilder#nativeMethodModels(List)} */
+    @NonNull
+    public Builder nativeMethodModels(@NonNull List<NativeMethodModel> nativeMethodModels) {
+      this.nativeMethodModels = nativeMethodModels;
+      return this;
+    }
+
     @NonNull
     public SparkCallGraphConfig build() {
-      return new SparkCallGraphConfig(common, sparkOptions);
+      return new SparkCallGraphConfig(common, sparkOptions, nativeMethodModels);
     }
   }
 }
