@@ -22,6 +22,7 @@ package sootup.spark;
  * #L%
  */
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -87,10 +88,10 @@ final class VirtualCalls {
   private final Map<MethodSignature, Integer> targetNumbers = new HashMap<>();
 
   /** (callee, kind of object) to the number of the target, see {@link #kindOf(int)} */
-  private final LongIntMap dispatch = new LongIntMap();
+  private final Long2IntOpenHashMap dispatch = IntPairs.newMap();
 
   /** (site, target) to {@link #STOPPED} or {@link #CALLED} */
-  private final LongIntMap resolved = new LongIntMap();
+  private final Long2IntOpenHashMap resolved = IntPairs.newMap();
 
   /**
    * Creates the resolver without any calls.
@@ -165,7 +166,7 @@ final class VirtualCalls {
             objectsByKind.computeIfAbsent(kindOf(o), k -> new ObjectSet()).add(o);
           }
           for (int i = 0; i < siteNumbers.size(); i++) {
-            int site = siteNumbers.get(i);
+            int site = siteNumbers.getInt(i);
             for (Map.Entry<Integer, ObjectSet> e : objectsByKind.entrySet()) {
               changed[0] |= resolve(site, e.getKey(), e.getValue(), newTargets);
             }
@@ -216,11 +217,11 @@ final class VirtualCalls {
     }
     MethodSignature method = targets.get(target);
     FunctionalObject lambda = dispatcher.answeringFunctionalObject(object, site.expr());
-    int state = resolved.get(LongIntMap.pair(number, target));
-    boolean isNew = state == LongIntMap.ABSENT;
+    int state = resolved.get(IntPairs.pair(number, target));
+    boolean isNew = state == IntPairs.ABSENT;
     if (isNew) {
       state = addCall(site, method, newTargets) ? CALLED : STOPPED;
-      resolved.putIfAbsent(LongIntMap.pair(number, target), state);
+      resolved.putIfAbsent(IntPairs.pair(number, target), state);
       if (state == CALLED && site.visitor() != null && lambda != null) {
         site.visitor()
             .installLambdaCallEdges(
@@ -248,9 +249,9 @@ final class VirtualCalls {
    * @param object any object of the kind
    */
   private int target(Site site, int kind, AllocationNode object) {
-    long key = LongIntMap.pair(site.callee(), kind);
+    long key = IntPairs.pair(site.callee(), kind);
     int target = dispatch.get(key);
-    if (target == LongIntMap.ABSENT) {
+    if (target == IntPairs.ABSENT) {
       target = dispatcher.target(object, site.expr()).map(this::targetNumber).orElse(NO_TARGET);
       dispatch.putIfAbsent(key, target);
     }

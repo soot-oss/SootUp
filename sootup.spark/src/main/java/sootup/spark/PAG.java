@@ -22,6 +22,8 @@ package sootup.spark;
  * #L%
  */
 
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -63,7 +65,7 @@ public class PAG {
   private final List<Node> nodes = new ArrayList<>();
 
   /** (source, target) of each edge, to the ordinal of its type */
-  private final LongIntMap edgeTypes = new LongIntMap();
+  private final Long2IntOpenHashMap edgeTypes = IntPairs.newMap();
 
   /**
    * Counts the changes of the edges, so that {@link #delegate} can tell whether it is up to date
@@ -92,7 +94,10 @@ public class PAG {
 
   /** Gives all edges, in no particular order. */
   void forEachEdge(@NonNull EdgeConsumer consumer) {
-    edgeTypes.forEach((source, target, type) -> consumer.accept(source, target, EDGE_TYPES[type]));
+    for (Long2IntMap.Entry edge : edgeTypes.long2IntEntrySet()) {
+      long key = edge.getLongKey();
+      consumer.accept(IntPairs.first(key), IntPairs.second(key), EDGE_TYPES[edge.getIntValue()]);
+    }
   }
 
   /**
@@ -170,8 +175,8 @@ public class PAG {
 
   /** Adds the edge, or turns a receiver edge into an assignment; whether either happened */
   private boolean put(int source, int target, EdgeType type) {
-    long key = LongIntMap.pair(source, target);
-    return edgeTypes.putIfAbsent(key, type.ordinal())
+    long key = IntPairs.pair(source, target);
+    return edgeTypes.putIfAbsent(key, type.ordinal()) == IntPairs.ABSENT
         || (type == EdgeType.ASSIGNMENT
             && edgeTypes.replace(key, EdgeType.RECEIVER.ordinal(), type.ordinal()));
   }
@@ -182,7 +187,7 @@ public class PAG {
    * win, as only it passes on objects.
    */
   private boolean replaceReversed(int source, int target, EdgeType type) {
-    long key = LongIntMap.pair(source, target);
+    long key = IntPairs.pair(source, target);
     return switch (type) {
       case LOAD -> edgeTypes.replace(key, EdgeType.STORE.ordinal(), type.ordinal());
       case STORE -> edgeTypes.replace(key, EdgeType.LOAD.ordinal(), type.ordinal());
@@ -192,8 +197,8 @@ public class PAG {
 
   /** The type of the edge between the nodes with the numbers, or null if there is none */
   @Nullable EdgeType edgeType(int source, int target) {
-    int type = edgeTypes.get(LongIntMap.pair(source, target));
-    return type == LongIntMap.ABSENT ? null : EDGE_TYPES[type];
+    int type = edgeTypes.get(IntPairs.pair(source, target));
+    return type == IntPairs.ABSENT ? null : EDGE_TYPES[type];
   }
 
   /** The type of the edge between the nodes, or null if no edge can connect them */

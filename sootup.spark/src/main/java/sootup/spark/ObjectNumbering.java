@@ -22,6 +22,7 @@ package sootup.spark;
  * #L%
  */
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -49,7 +50,7 @@ final class ObjectNumbering {
   private int[] typeOfObject = new int[INITIAL_CAPACITY];
 
   /** Per chunk of {@link ObjectSet}, the number of objects in it */
-  private final IntList chunkSizes = new IntList();
+  private final IntArrayList chunkSizes = new IntArrayList();
 
   /** The number that the next object gets that is not grouped with the strings */
   private int nextObject = 0;
@@ -93,7 +94,7 @@ final class ObjectNumbering {
               return types.size() - 1;
             });
     int chunk = next >>> ObjectSet.CHUNK_SHIFT;
-    chunkSizes.set(chunk, chunkSizes.get(chunk) + 1);
+    chunkSizes.set(chunk, chunkSizes.getInt(chunk) + 1);
     return next;
   }
 
@@ -117,6 +118,6 @@ final class ObjectNumbering {
    * number of objects it has looked at, to find out whether it must be completed.
    */
   int countInChunk(int chunk) {
-    return chunkSizes.get(chunk);
+    return chunkSizes.getInt(chunk);
   }
 }

@@ -22,6 +22,7 @@ package sootup.spark;
  * #L%
  */
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.Arrays;
 import java.util.function.IntUnaryOperator;
 
@@ -48,7 +49,7 @@ final class StrongComponents {
   private final int nodeCount;
 
   /** The copies of each representative, to nodes that may have been merged since */
-  private final IntList[] copies;
+  private final IntArrayList[] copies;
 
   /** The representative of a node */
   private final IntUnaryOperator find;
@@ -89,7 +90,7 @@ final class StrongComponents {
    * @param find the representative of a node
    * @param filter which copies to follow
    */
-  StrongComponents(int nodeCount, IntList[] copies, IntUnaryOperator find, CopyFilter filter) {
+  StrongComponents(int nodeCount, IntArrayList[] copies, IntUnaryOperator find, CopyFilter filter) {
     this.nodeCount = nodeCount;
     this.copies = copies;
     this.find = find;
@@ -144,9 +145,9 @@ final class StrongComponents {
     enter(root);
     while (depth > 0) {
       int n = path[depth - 1];
-      IntList targets = copies[n];
+      IntArrayList targets = copies[n];
       if (targets != null && nextCopy[n] < targets.size()) {
-        int target = find.applyAsInt(targets.get(nextCopy[n]++));
+        int target = find.applyAsInt(targets.getInt(nextCopy[n]++));
         if (!filter.follows(n, target)) {
           continue;
         }

@@ -22,6 +22,10 @@ package sootup.spark;
  * #L%
  */
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -67,11 +71,27 @@ final class ConstraintSolver {
      * @param sites the numbers of all call sites on the receiver, see {@link #addCallSite}
      * @param objects the new objects; may contain some that were reported before
      */
-    void newObjects(@NonNull IntList sites, @NonNull ObjectSet objects);
+    void newObjects(@NonNull IntArrayList sites, @NonNull ObjectSet objects);
+  }
+
+  /** Receives the heap cells. */
+  @FunctionalInterface
+  interface CellConsumer {
+    /**
+     * Receives a cell.
+     *
+     * @param object the number of the object
+     * @param field the number of its field
+     * @param cell the node of the cell, which may have been merged, see {@link #find}
+     */
+    void accept(int object, int field, int cell);
   }
 
   /** The initial length of the arrays that are indexed by node */
   private static final int INITIAL_CAPACITY = 1024;
+
+  /** The initial capacity of the edge lists: there are many of them, and most stay short */
+  private static final int EDGE_LIST_CAPACITY = 4;
 
   /** Merging cycles and ordering the nodes takes time linear in the graph: not for less work */
   private static final int MIN_WORK_BETWEEN_MERGES = 50_000;
@@ -93,21 +113,21 @@ final class ConstraintSolver {
   private TypeMask[] mask = new TypeMask[INITIAL_CAPACITY];
 
   /** The nodes that the node is copied to */
-  private IntList[] copies = new IntList[INITIAL_CAPACITY];
+  private IntArrayList[] copies = new IntArrayList[INITIAL_CAPACITY];
 
   /** For x = b.f at b: the pairs f, x */
-  private IntList[] loads = new IntList[INITIAL_CAPACITY];
+  private IntArrayList[] loads = new IntArrayList[INITIAL_CAPACITY];
 
   /** For b.f = y at b: the pairs f, y */
-  private IntList[] stores = new IntList[INITIAL_CAPACITY];
+  private IntArrayList[] stores = new IntArrayList[INITIAL_CAPACITY];
 
   /** The call sites whose receiver is the node */
-  private IntList[] sites = new IntList[INITIAL_CAPACITY];
+  private IntArrayList[] sites = new IntArrayList[INITIAL_CAPACITY];
 
   /** The objects that have not been reported to the call sites yet, or null */
   private ObjectSet[] unreported = new ObjectSet[INITIAL_CAPACITY];
 
-  private final IntList nodesWithUnreported = new IntList();
+  private final IntArrayList nodesWithUnreported = new IntArrayList();
 
   /** The place of the node in the order in which nodes are processed */
   private int[] position = new int[INITIAL_CAPACITY];
@@ -129,7 +149,7 @@ final class ConstraintSolver {
   private final ObjectNumbering objects = new ObjectNumbering();
 
   /** (object, field) to the node of the heap cell */
-  private final LongIntMap cells = new LongIntMap();
+  private final Long2IntOpenHashMap cells = IntPairs.newMap();
 
   private final BitSet arrayElementFields = new BitSet();
 
@@ -240,15 +260,18 @@ final class ConstraintSolver {
    * #cell}, it creates no node, so that queries do not change the solver.
    */
   int cellIfPresent(int object, int field) {
-    return cells.get(LongIntMap.pair(object, field));
+    return cells.get(IntPairs.pair(object, field));
   }
 
   /**
-   * Calls the consumer with the pair of object and field, and the node, of each heap cell. The pair
-   * is encoded by {@link LongIntMap#pair}. The node may have been merged, see {@link #find}.
+   * Calls the consumer with each heap cell, in no particular order. The consumer must not cause new
+   * cells.
    */
-  void forEachCell(LongIntMap.@NonNull EntryConsumer consumer) {
-    cells.forEach(consumer);
+  void forEachCell(@NonNull CellConsumer consumer) {
+    for (Long2IntMap.Entry cell : cells.long2IntEntrySet()) {
+      long key = cell.getLongKey();
+      consumer.accept(IntPairs.first(key), IntPairs.second(key), cell.getIntValue());
+    }
   }
 
   /**
@@ -265,9 +288,9 @@ final class ConstraintSolver {
    * objects.
    */
   private int cell(int object, int field) {
-    long key = LongIntMap.pair(object, field);
+    long key = IntPairs.pair(object, field);
     int cell = cells.get(key);
-    if (cell == LongIntMap.ABSENT) {
+    if (cell == IntPairs.ABSENT) {
       cell =
           newNodeWithMask(
               arrayElementFields.get(field) && objects.typeOf(object) instanceof ArrayType arrayType
@@ -350,7 +373,7 @@ final class ConstraintSolver {
       return;
     }
     if (copies[s] == null) {
-      copies[s] = new IntList();
+      copies[s] = new IntArrayList(EDGE_LIST_CAPACITY);
     }
     copies[s].add(t);
     copyCount++;
@@ -369,7 +392,7 @@ final class ConstraintSolver {
   void addLoad(int base, int field, int target) {
     int b = find(base);
     if (loads[b] == null) {
-      loads[b] = new IntList();
+      loads[b] = new IntArrayList(EDGE_LIST_CAPACITY);
     }
     loads[b].add(field);
     loads[b].add(target);
@@ -388,7 +411,7 @@ final class ConstraintSolver {
   void addStore(int base, int field, int source) {
     int b = find(base);
     if (stores[b] == null) {
-      stores[b] = new IntList();
+      stores[b] = new IntArrayList(EDGE_LIST_CAPACITY);
     }
     stores[b].add(field);
     stores[b].add(source);
@@ -434,7 +457,7 @@ final class ConstraintSolver {
   void addCallSite(int receiver, int site) {
     int r = find(receiver);
     if (sites[r] == null) {
-      sites[r] = new IntList(2);
+      sites[r] = new IntArrayList(2);
     }
     sites[r].add(site);
     if (pointsTo[r] != null) {
@@ -468,19 +491,19 @@ final class ConstraintSolver {
    */
   void reportReceivers(@NonNull ReceiverHandler handler) {
     int count = nodesWithUnreported.size();
-    IntList[] reportedSites = new IntList[count];
+    IntArrayList[] reportedSites = new IntArrayList[count];
     ObjectSet[] reportedObjects = new ObjectSet[count];
     for (int i = 0; i < count; i++) {
       // a merged node passed its objects to its representative
-      int node = nodesWithUnreported.get(i);
+      int node = nodesWithUnreported.getInt(i);
       if (unreported[node] != null) {
-        reportedSites[i] = new IntList(sites[node].size());
+        reportedSites[i] = new IntArrayList(sites[node].size());
         reportedSites[i].addAll(sites[node]);
         reportedObjects[i] = unreported[node];
         unreported[node] = null;
       }
     }
-    nodesWithUnreported.truncate(0);
+    nodesWithUnreported.clear();
     for (int i = 0; i < count; i++) {
       if (reportedSites[i] != null) {
         handler.newObjects(reportedSites[i], reportedObjects[i]);
@@ -573,26 +596,26 @@ final class ConstraintSolver {
     if (sites[node] != null) {
       report(node, objects);
     }
-    IntList targets = copies[node];
+    IntArrayList targets = copies[node];
     if (targets != null) {
       work += targets.size();
       for (int i = 0; i < targets.size(); i++) {
-        int target = find(targets.get(i));
+        int target = find(targets.getInt(i));
         if (target != node) {
           addObjects(target, objects);
         }
       }
     }
-    IntList loaded = loads[node];
+    IntArrayList loaded = loads[node];
     if (loaded != null) {
       for (int i = 0; i < loaded.size(); i += 2) {
-        applyLoad(objects, loaded.get(i), loaded.get(i + 1));
+        applyLoad(objects, loaded.getInt(i), loaded.getInt(i + 1));
       }
     }
-    IntList stored = stores[node];
+    IntArrayList stored = stores[node];
     if (stored != null) {
       for (int i = 0; i < stored.size(); i += 2) {
-        applyStore(objects, stored.get(i), stored.get(i + 1));
+        applyStore(objects, stored.getInt(i), stored.getInt(i + 1));
       }
     }
   }
@@ -691,7 +714,7 @@ final class ConstraintSolver {
    * Appends {@code b} to {@code a}, where null stands for an empty list. Returns one of the two
    * lists, to which the other one must not be used anymore.
    */
-  private static IntList concat(IntList a, IntList b) {
+  private static IntArrayList concat(IntArrayList a, IntArrayList b) {
     if (a == null) {
       return b;
     }
@@ -739,16 +762,16 @@ final class ConstraintSolver {
    * @return a new list, in which the nodes are representatives: two loads of the same field are
    *     also duplicates if their targets were merged
    */
-  private IntList withoutDuplicatePairs(IntList pairs) {
+  private IntArrayList withoutDuplicatePairs(IntArrayList pairs) {
     if (pairs == null) {
       return null;
     }
-    LongIntMap seen = new LongIntMap();
-    IntList result = new IntList();
+    LongOpenHashSet seen = new LongOpenHashSet();
+    IntArrayList result = new IntArrayList();
     for (int i = 0; i < pairs.size(); i += 2) {
-      int other = find(pairs.get(i + 1));
-      if (seen.putIfAbsent(LongIntMap.pair(pairs.get(i), other), 0)) {
-        result.add(pairs.get(i));
+      int other = find(pairs.getInt(i + 1));
+      if (seen.add(IntPairs.pair(pairs.getInt(i), other))) {
+        result.add(pairs.getInt(i));
         result.add(other);
       }
     }
@@ -768,17 +791,17 @@ final class ConstraintSolver {
     Arrays.fill(seenFrom, -1);
     copyCount = 0;
     for (int n = 0; n < nodeCount; n++) {
-      IntList targets = copies[n];
+      IntArrayList targets = copies[n];
       if (targets != null) {
         int kept = 0;
         for (int i = 0; i < targets.size(); i++) {
-          int target = find(targets.get(i));
+          int target = find(targets.getInt(i));
           if (target != n && seenFrom[target] != n) {
             seenFrom[target] = n;
             targets.set(kept++, target);
           }
         }
-        targets.truncate(kept);
+        targets.size(kept);
         copyCount += kept;
       }
     }
