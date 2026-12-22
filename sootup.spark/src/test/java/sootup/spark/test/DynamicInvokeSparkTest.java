@@ -2,6 +2,7 @@ package sootup.spark.test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
@@ -23,6 +24,7 @@ import sootup.java.core.views.JavaView;
 import sootup.spark.Spark;
 import sootup.spark.SparkCallGraphConfig;
 import sootup.spark.SparkOptions;
+import sootup.spark.node.AllocationNode;
 
 /**
  * Spark (CHA-based and on-the-fly) with the shared {@link DynamicInvokeResolver}: lambda bodies are
@@ -157,6 +159,27 @@ public class DynamicInvokeSparkTest {
       Spark spark = spark(entry, otf, DynamicInvokeResolver.bootstrapMethodHandles());
       assertEquals(Set.of("indy.Worker"), thisTypes(spark, init), "otf=" + otf);
       assertEquals(Set.of("indy.Worker"), paramTypes(spark, sink, 0), "otf=" + otf);
+    }
+  }
+
+  @Test
+  public void constructorRefObjectIsMergedByTypeWithTypesForSites() {
+    // s = Worker::new; w = s.get(); sink(w)
+    MethodSignature entry = main("CtorRefResult");
+    MethodSignature sink = sig("CtorRefResult", "sink", "void", "java.lang.Object");
+    Local param = view.getMethod(sink).get().getBody().getParameterLocal(0);
+    for (boolean otf : new boolean[] {false, true}) {
+      Spark spark =
+          Spark.builder()
+              .view(view)
+              .entryPoints(List.of(entry))
+              .sparkOptions(SparkOptions.builder().onFlyCallGraph(otf).typesForSites(true).build())
+              .dynamicInvokeResolver(DynamicInvokeResolver.bootstrapMethodHandles())
+              .build();
+      Set<AllocationNode> objects = spark.getPointsToAnalysis().reachingObjects(param, sink);
+      assertFalse(objects.isEmpty(), "otf=" + otf);
+      // with typesForSites, an object has no site: it stands for all objects of its type
+      objects.forEach(o -> assertNull(o.getAllocationSite(), "otf=" + otf));
     }
   }
 
