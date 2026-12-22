@@ -134,6 +134,34 @@ public class RuleBasedImplicitCallModel implements ImplicitCallModel {
     return invokes;
   }
 
+  @Override
+  @NonNull
+  public List<ClassType> returnedObjects(
+      @NonNull ImplicitCallContext context, @NonNull Body body, @NonNull InvokableStmt stmt) {
+    Optional<AbstractInvokeExpr> invokeExpr = stmt.getInvokeExpr();
+    if (invokeExpr.isEmpty()) {
+      return List.of();
+    }
+    List<ClassType> types = new ArrayList<>();
+    for (ImplicitCall rule :
+        matchingRules(context, body.getMethodSignature(), stmt, invokeExpr.get())) {
+      for (ImplicitCallTarget target : rule.targets()) {
+        if (target instanceof ImplicitCallTarget.Returned returned) {
+          ClassType type =
+              returned.type() != null
+                  ? returned.type()
+                  : invokeExpr.get().getMethodSignature().getType() instanceof ClassType returnType
+                      ? returnType
+                      : null;
+          if (type != null && !types.contains(type)) {
+            types.add(type);
+          }
+        }
+      }
+    }
+    return types;
+  }
+
   /** Whether a rule has the subsignature of the call, see {@link ImplicitCallModel#mayApply}. */
   @Override
   public boolean mayApply(@NonNull ImplicitCallContext context, @NonNull InvokableStmt stmt) {
