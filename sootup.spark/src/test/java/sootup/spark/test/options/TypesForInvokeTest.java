@@ -155,6 +155,44 @@ public class TypesForInvokeTest {
   }
 
   @Test
+  public void argumentsFlowByPositionWhenTheCallerFillsTheArray() {
+    ClassType positions = SparkTestUtil.idFactory.getClassType("ReflectiveArgumentPositions");
+    MethodSignature main =
+        SparkTestUtil.idFactory.getMethodSignature(
+            positions, SparkTestUtil.idFactory.getMainSubSignature());
+    Spark spark =
+        Spark.builder()
+            .view(SparkTestUtil.view)
+            .entryPoints(Collections.singletonList(main))
+            .sparkOptions(SparkOptions.builder().onFlyCallGraph(true).typesForInvoke(true).build())
+            .build();
+    Type first = SparkTestUtil.idFactory.getClassType("ReflectiveArgumentPositions$First");
+    Type second = SparkTestUtil.idFactory.getClassType("ReflectiveArgumentPositions$Second");
+
+    // pair(first, second) as javac's varargs array: by position
+    assertEquals(Set.of(first), parameterTypes(spark, "pair", 0));
+    assertEquals(Set.of(second), parameterTypes(spark, "pair", 1));
+    // the array of other(...) is passed to keep(...) first: every element to every parameter
+    assertEquals(Set.of(first, second), parameterTypes(spark, "other", 0));
+    assertEquals(Set.of(first, second), parameterTypes(spark, "other", 2));
+  }
+
+  private Set<Type> parameterTypes(Spark spark, String method, int index) {
+    MethodSignature target =
+        SparkTestUtil.idFactory.parseMethodSignature(
+            "<ReflectiveArgumentPositions$Target: java.lang.Object "
+                + method
+                + (method.equals("pair")
+                    ? "(java.lang.Object,java.lang.Object)>"
+                    : "(java.lang.Object,java.lang.Object,java.lang.Object)>"));
+    Local parameter =
+        SparkTestUtil.view.getMethod(target).orElseThrow().getBody().getParameterLocal(index);
+    return spark.getPointsToAnalysis().reachingObjects(parameter, target).stream()
+        .map(AllocationNode::getType)
+        .collect(Collectors.toSet());
+  }
+
+  @Test
   public void newInstanceInstantiatesTheClassOfForName() {
     Spark spark = spark(true);
 
