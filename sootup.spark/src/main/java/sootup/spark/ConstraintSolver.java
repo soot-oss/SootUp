@@ -1,0 +1,850 @@
+package sootup.spark;
+
+/*-
+ * #%L
+ * SootUp
+ * %%
+ * Copyright (C) 2002-2026 Ondrej Lhotak, Kadiray Karakaya and others
+ * %%
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as
+ * published by the Free Software Foundation, either version 2.1 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Lesser Public License for more details.
+ *
+ * You should have received a copy of the GNU General Lesser Public
+ * License along with this program.  If not, see
+ * <http://www.gnu.org/licenses/lgpl-2.1.html>.
+ * #L%
+ */
+
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.Map;
+import org.jspecify.annotations.NonNull;
+import sootup.core.types.ArrayType;
+import sootup.core.types.Type;
+
+/**
+ * Solves the subset constraints of a points-to analysis incrementally. Nodes, objects and fields
+ * are numbered. There are three kinds of constraints: copies {@code x = y}, loads {@code x = b.f}
+ * and stores {@code b.f = y}. The field of an object is a node as well, a <i>heap cell</i>: once
+ * {@code b} points to the object {@code o}, the load becomes a copy from, and the store a copy to,
+ * the cell {@code o.f}.
+ *
+ * <p>Four techniques keep this fast:
+ *
+ * <ul>
+ *   <li>Difference propagation: a node passes on each object once, along each of its edges, not its
+ *       whole points-to set whenever that grows.
+ *   <li>Cycle elimination: the nodes of a cycle of copies have equal points-to sets. They are
+ *       merged into one node, their representative. New cycles appear while solving, so this is
+ *       repeated.
+ *   <li>Topological order: nodes are processed before the nodes they are copied to, so that objects
+ *       that arrive on several ways are passed on together.
+ *   <li>Type masks: the objects that a node can hold, judging by its declared type, are a set, too,
+ *       so that the sets are filtered by intersecting them.
+ * </ul>
+ *
+ * <p>These techniques partly make up for each other, so do not judge one by switching off only that
+ * one. Difference propagation, for example, has no measurable effect on its own, but without it and
+ * the type masks, the analysis of DaCapo programs with library code took three to five times as
+ * long.
+ */
+final class ConstraintSolver {
+
+  /** Processes the objects that newly arrived at the receiver of call sites. */
+  @FunctionalInterface
+  interface ReceiverHandler {
+    /**
+     * Processes new objects of one receiver.
+     *
+     * @param sites the numbers of all call sites on the receiver, see {@link #addCallSite}
+     * @param objects the new objects; may contain some that were reported before
+     */
+    void newObjects(@NonNull IntArrayList sites, @NonNull ObjectSet objects);
+  }
+
+  /** Receives the heap cells. */
+  @FunctionalInterface
+  interface CellConsumer {
+    /**
+     * Receives a cell.
+     *
+     * @param object the number of the object
+     * @param field the number of its field
+     * @param cell the node of the cell, which may have been merged, see {@link #find}
+     */
+    void accept(int object, int field, int cell);
+  }
+
+  /** The initial length of the arrays that are indexed by node */
+  private static final int INITIAL_CAPACITY = 1024;
+
+  /** The initial capacity of the edge lists: there are many of them, and most stay short */
+  private static final int EDGE_LIST_CAPACITY = 4;
+
+  /** Merging cycles and ordering the nodes takes time linear in the graph: not for less work */
+  private static final int MIN_WORK_BETWEEN_MERGES = 50_000;
+
+  /** Looking for equal chunks takes time linear in all points-to sets */
+  private static final int MERGES_BETWEEN_SHARING = 4;
+
+  private final TypeFilter typeFilter;
+
+  // the nodes; the data of a merged node is at its representative
+  private int nodeCount;
+  private int[] representative = new int[INITIAL_CAPACITY];
+  private ObjectSet[] pointsTo = new ObjectSet[INITIAL_CAPACITY];
+
+  /** The objects that the node has not passed on yet, or null */
+  private ObjectSet[] delta = new ObjectSet[INITIAL_CAPACITY];
+
+  /** The type mask of the node, which may be {@link TypeMask#ALL} */
+  private TypeMask[] mask = new TypeMask[INITIAL_CAPACITY];
+
+  /** The nodes that the node is copied to */
+  private IntArrayList[] copies = new IntArrayList[INITIAL_CAPACITY];
+
+  /** For x = b.f at b: the pairs f, x */
+  private IntArrayList[] loads = new IntArrayList[INITIAL_CAPACITY];
+
+  /** For b.f = y at b: the pairs f, y */
+  private IntArrayList[] stores = new IntArrayList[INITIAL_CAPACITY];
+
+  /** The call sites whose receiver is the node */
+  private IntArrayList[] sites = new IntArrayList[INITIAL_CAPACITY];
+
+  /** The objects that have not been reported to the call sites yet, or null */
+  private ObjectSet[] unreported = new ObjectSet[INITIAL_CAPACITY];
+
+  private final IntArrayList nodesWithUnreported = new IntArrayList();
+
+  /** The place of the node in the order in which nodes are processed */
+  private int[] position = new int[INITIAL_CAPACITY];
+
+  private int[] nodeAtPosition = new int[INITIAL_CAPACITY];
+
+  /** The positions of the nodes with a delta */
+  private final BitSet pending = new BitSet();
+
+  /** Along how many copies a delta was passed since cycles were last merged */
+  private long work;
+
+  private int mergesSinceSharing = 0;
+
+  /** The number of copies, including duplicates that were not removed yet */
+  private long copyCount;
+
+  /** The objects and their types */
+  private final ObjectNumbering objects = new ObjectNumbering();
+
+  /** (object, field) to the node of the heap cell */
+  private final Long2IntOpenHashMap cells = IntPairs.newMap();
+
+  private final BitSet arrayElementFields = new BitSet();
+
+  /** The type masks by declared type; all nodes of a type share one */
+  private final Map<Type, TypeMask> masks = new HashMap<>();
+
+  /** An empty set, kept for the next attempt to add objects, see {@link #addAccepted} */
+  private ObjectSet scratch = new ObjectSet();
+
+  /**
+   * Creates a solver without nodes, objects and constraints.
+   *
+   * @param typeFilter decides which objects a node of a declared type can hold
+   */
+  ConstraintSolver(@NonNull TypeFilter typeFilter) {
+    this.typeFilter = typeFilter;
+  }
+
+  /**
+   * Creates a node that holds objects of the given declared type.
+   *
+   * @param declared the type by which the objects that arrive at the node are filtered; all nodes
+   *     of one type share a type mask
+   * @return the number of the node; it stays valid when the node is merged, see {@link #find}
+   */
+  int newNode(@NonNull Type declared) {
+    return newNodeWithMask(maskOf(declared));
+  }
+
+  /**
+   * Creates a node with the given type mask. It represents itself, and gets the last position in
+   * the order of processing. As node numbers and positions have no gaps, that position is its
+   * number. A sweep of {@link #propagate} thus also reaches the nodes that are created during the
+   * sweep.
+   *
+   * @param typeMask the objects that the node can hold
+   */
+  private int newNodeWithMask(TypeMask typeMask) {
+    int node = nodeCount++;
+    if (node == representative.length) {
+      growNodes(node * 2);
+    }
+    representative[node] = node;
+    mask[node] = typeMask;
+    position[node] = node;
+    nodeAtPosition[node] = node;
+    return node;
+  }
+
+  /**
+   * Enlarges all arrays that are indexed by node, or by position, to the given length. The sets and
+   * lists of the new elements stay null until they are needed, as many nodes never have any.
+   */
+  private void growNodes(int capacity) {
+    representative = Arrays.copyOf(representative, capacity);
+    pointsTo = Arrays.copyOf(pointsTo, capacity);
+    delta = Arrays.copyOf(delta, capacity);
+    mask = Arrays.copyOf(mask, capacity);
+    copies = Arrays.copyOf(copies, capacity);
+    loads = Arrays.copyOf(loads, capacity);
+    stores = Arrays.copyOf(stores, capacity);
+    sites = Arrays.copyOf(sites, capacity);
+    unreported = Arrays.copyOf(unreported, capacity);
+    position = Arrays.copyOf(position, capacity);
+    nodeAtPosition = Arrays.copyOf(nodeAtPosition, capacity);
+  }
+
+  /** The objects, which are numbered by their position in the bit sets */
+  @NonNull ObjectNumbering objects() {
+    return objects;
+  }
+
+  /**
+   * Declares that the field stands for the elements of arrays. The cells of this field are filtered
+   * by the element type of their array, see {@link #cell}.
+   */
+  void setArrayElementField(int field) {
+    arrayElementFields.set(field);
+  }
+
+  /**
+   * The points-to set of the node, i.e. that of its representative. It is the set that the solver
+   * works on, not a copy, so it must not be changed. It is complete once {@link #propagate} has
+   * returned.
+   */
+  @NonNull ObjectSet pointsTo(int node) {
+    ObjectSet set = pointsTo[find(node)];
+    return set == null ? new ObjectSet() : set;
+  }
+
+  /**
+   * The node that stands for the given node and all others that are known to be equal to it.
+   *
+   * <p>Merged nodes form trees, in which {@link #representative} leads to the parent and the root
+   * represents itself. This follows the path to the root. On the way, it lets each visited node
+   * point to its grandparent (path halving), so that later searches are shorter.
+   */
+  int find(int node) {
+    while (representative[node] != node) {
+      representative[node] = representative[representative[node]];
+      node = representative[node];
+    }
+    return node;
+  }
+
+  /**
+   * The node of the field of the object, or -1 if it has not been accessed. Other than {@link
+   * #cell}, it creates no node, so that queries do not change the solver.
+   */
+  int cellIfPresent(int object, int field) {
+    return cells.get(IntPairs.pair(object, field));
+  }
+
+  /**
+   * Calls the consumer with each heap cell, in no particular order. The consumer must not cause new
+   * cells.
+   */
+  void forEachCell(@NonNull CellConsumer consumer) {
+    for (Long2IntMap.Entry cell : cells.long2IntEntrySet()) {
+      long key = cell.getLongKey();
+      consumer.accept(IntPairs.first(key), IntPairs.second(key), cell.getIntValue());
+    }
+  }
+
+  /**
+   * The node of the field of the object. It is created at the first access, because most objects
+   * have many fields that are never accessed through the analyzed code.
+   *
+   * <p>Arrays are covariant: a local typed Object[] may point to a String[], and storing an Integer
+   * through it compiles. Only at runtime does the JVM reject the store, with an
+   * ArrayStoreException. Without a filter, the Integer would be added to the String[]. So the cell
+   * of array elements gets the type mask of the element type of the array.
+   *
+   * <p>Stores into fields are not filtered, as in Soot: Java only allows storing a value whose
+   * static type is a subtype of the field's, and the local it comes from already holds only such
+   * objects.
+   */
+  private int cell(int object, int field) {
+    long key = IntPairs.pair(object, field);
+    int cell = cells.get(key);
+    if (cell == IntPairs.ABSENT) {
+      cell =
+          newNodeWithMask(
+              arrayElementFields.get(field) && objects.typeOf(object) instanceof ArrayType arrayType
+                  ? maskOf(arrayType.getElementType())
+                  : TypeMask.ALL);
+      cells.putIfAbsent(key, cell);
+    }
+    return cell;
+  }
+
+  // ---- constraints ----
+
+  /**
+   * Adds the constraint that the node points to the object, if the type of the node allows it. The
+   * object is passed on by the next {@link #propagate}.
+   */
+  void addObject(int node, int object) {
+    int n = find(node);
+    if (mask[n].accepts(object)) {
+      ObjectSet single = new ObjectSet();
+      single.add(object);
+      addAccepted(n, single, TypeMask.ALL);
+    }
+  }
+
+  /**
+   * Adds the objects to the points-to set of the node, as far as its type allows it.
+   *
+   * @param objects is not changed; the node may share chunks with it afterwards
+   */
+  void addObjects(int node, @NonNull ObjectSet objects) {
+    int n = find(node);
+    addAccepted(n, objects, mask[n]);
+  }
+
+  /**
+   * Adds objects to a node and remembers those that are new there.
+   *
+   * <p>{@link ObjectSet#addAll(ObjectSet, TypeMask, ObjectSet)} does both in one pass: it enlarges
+   * the points-to set and puts the new objects into a second set. If the node already has a delta,
+   * i.e. other objects that it has not passed on yet, then that is the second set. Otherwise it is
+   * {@link #scratch}, an empty set. Only if something is new does this set become the delta of the
+   * node, with a new scratch set to replace it, and the node is marked as pending. Most attempts to
+   * add objects find nothing new, and this way they create no set.
+   *
+   * @param n a representative
+   * @param objects the objects to add
+   * @param typeMask the objects that the node can hold; {@link TypeMask#ALL} if the given ones need
+   *     no filter
+   */
+  private void addAccepted(int n, ObjectSet objects, TypeMask typeMask) {
+    if (pointsTo[n] == null) {
+      pointsTo[n] = new ObjectSet();
+    }
+    ObjectSet added = delta[n] == null ? scratch : delta[n];
+    if (pointsTo[n].addAll(objects, typeMask, added)) {
+      if (added == scratch) {
+        delta[n] = scratch;
+        scratch = new ObjectSet();
+        pending.set(position[n]);
+      }
+    }
+  }
+
+  /**
+   * Adds the constraint target = source: all objects of the source flow to the target.
+   *
+   * <p>The edge is stored at the source, so that {@link #process} passes on the objects that arrive
+   * there later. The objects that are already there are added to the target at once, because the
+   * delta of the source does not contain those that it has passed on along its other edges.
+   *
+   * <p>A copy between nodes that were merged is dropped. An edge that exists already is added
+   * again, since searching for it would take longer; {@link #removeDuplicateCopies} cleans up
+   * later.
+   */
+  void addCopy(int source, int target) {
+    int s = find(source);
+    int t = find(target);
+    if (s == t) {
+      return;
+    }
+    if (copies[s] == null) {
+      copies[s] = new IntArrayList(EDGE_LIST_CAPACITY);
+    }
+    copies[s].add(t);
+    copyCount++;
+    if (pointsTo[s] != null) {
+      addObjects(t, pointsTo[s]);
+    }
+  }
+
+  /**
+   * Adds the constraint target = base.field.
+   *
+   * <p>For each object {@code o} of the base, it means a copy from the cell {@code o.field} to the
+   * target. The load is stored at the base, so that {@link #process} adds these copies for the
+   * objects that arrive there later. For those that are already there, they are added at once.
+   */
+  void addLoad(int base, int field, int target) {
+    int b = find(base);
+    if (loads[b] == null) {
+      loads[b] = new IntArrayList(EDGE_LIST_CAPACITY);
+    }
+    loads[b].add(field);
+    loads[b].add(target);
+    if (pointsTo[b] != null) {
+      // a copy: the new edges can change the points-to set of the base, e.g. for x = x.f
+      applyLoad(pointsTo[b].copy(), field, target);
+    }
+  }
+
+  /**
+   * Adds the constraint base.field = source.
+   *
+   * <p>It is the counterpart of {@link #addLoad}: for each object {@code o} of the base, now and
+   * later, it means a copy from the source to the cell {@code o.field}.
+   */
+  void addStore(int base, int field, int source) {
+    int b = find(base);
+    if (stores[b] == null) {
+      stores[b] = new IntArrayList(EDGE_LIST_CAPACITY);
+    }
+    stores[b].add(field);
+    stores[b].add(source);
+    if (pointsTo[b] != null) {
+      applyStore(pointsTo[b].copy(), field, source);
+    }
+  }
+
+  /**
+   * Adds a copy from the cell of the field to the target, for each of the objects.
+   *
+   * @param objects must not be the points-to set of a node, but a copy or a delta that was taken
+   *     from its node: the new copies can enlarge the points-to set of any node during the
+   *     iteration
+   */
+  private void applyLoad(ObjectSet objects, int field, int target) {
+    for (int o = objects.next(0); o >= 0; o = objects.next(o + 1)) {
+      addCopy(cell(o, field), target);
+    }
+  }
+
+  /**
+   * Adds a copy from the source to the cell of the field, for each of the objects.
+   *
+   * @param objects see {@link #applyLoad}
+   */
+  private void applyStore(ObjectSet objects, int field, int source) {
+    for (int o = objects.next(0); o >= 0; o = objects.next(o + 1)) {
+      addCopy(source, cell(o, field));
+    }
+  }
+
+  /**
+   * Registers a call site, whose targets depend on the objects of the receiver. The site is stored
+   * at the receiver, so that {@link #process} reports the objects that arrive there later. The
+   * objects that are already there are reported, too.
+   *
+   * <p>Objects are collected per receiver, not per site. Hence the other sites of the receiver get
+   * these objects again. This changes nothing, as the {@link ReceiverHandler} has handled them.
+   *
+   * @param site a number that the {@link ReceiverHandler} understands
+   */
+  void addCallSite(int receiver, int site) {
+    int r = find(receiver);
+    if (sites[r] == null) {
+      sites[r] = new IntArrayList(2);
+    }
+    sites[r].add(site);
+    if (pointsTo[r] != null) {
+      // the other sites of the receiver get these objects again, which changes nothing
+      report(r, pointsTo[r]);
+    }
+  }
+
+  /**
+   * Remembers the objects for the next {@link #reportReceivers}. A receiver enters the list of
+   * nodes with unreported objects together with the first of them, hence only once.
+   */
+  private void report(int receiver, ObjectSet objects) {
+    if (unreported[receiver] == null) {
+      unreported[receiver] = new ObjectSet();
+      nodesWithUnreported.add(receiver);
+    }
+    unreported[receiver].addAll(objects);
+  }
+
+  /**
+   * Calls the handler for each receiver that points to new objects since the last time.
+   *
+   * <p>The handler may add nodes, constraints and call sites, and thereby report further objects.
+   * So this works in two steps: it first takes all unreported objects and a copy of the sites out
+   * of the solver, and only then calls the handler. What the handler causes to be reported waits
+   * for the next call of this method.
+   *
+   * <p>A node in the list can have been merged since. Then it has no unreported objects anymore, as
+   * its representative took them over and is in the list itself.
+   */
+  void reportReceivers(@NonNull ReceiverHandler handler) {
+    int count = nodesWithUnreported.size();
+    IntArrayList[] reportedSites = new IntArrayList[count];
+    ObjectSet[] reportedObjects = new ObjectSet[count];
+    for (int i = 0; i < count; i++) {
+      // a merged node passed its objects to its representative
+      int node = nodesWithUnreported.getInt(i);
+      if (unreported[node] != null) {
+        reportedSites[i] = new IntArrayList(sites[node].size());
+        reportedSites[i].addAll(sites[node]);
+        reportedObjects[i] = unreported[node];
+        unreported[node] = null;
+      }
+    }
+    nodesWithUnreported.clear();
+    for (int i = 0; i < count; i++) {
+      if (reportedSites[i] != null) {
+        handler.newObjects(reportedSites[i], reportedObjects[i]);
+      }
+    }
+  }
+
+  // ---- solving ----
+
+  /**
+   * Passes all objects on until nothing changes, i.e. until no node has a delta.
+   *
+   * <p>This is done in sweeps over the pending nodes, in the order of their positions. After {@link
+   * #order}, a node comes before those it is copied to, unless both are in a cycle. So the objects
+   * that reach a node on several ways within a sweep are all there when the node is processed, and
+   * it passes them on together. What a node adds to a node at an earlier position waits for the
+   * next sweep.
+   *
+   * <p>Processing loads and stores adds copies, which create new cycles and make the order
+   * outdated. Hence cycles are merged and nodes ordered again from time to time. As this takes time
+   * linear in the size of the graph, it is only done after the objects were passed along a number
+   * of edges that is in proportion to that size, see {@link #work}. Equal chunks are searched for
+   * even less often. Both happen between sweeps, as merging changes the positions.
+   */
+  void propagate() {
+    while (!pending.isEmpty()) {
+      if (work > Math.max(MIN_WORK_BETWEEN_MERGES, (copyCount + nodeCount) / 2)) {
+        mergeCycles();
+        work = 0;
+        if (++mergesSinceSharing == MERGES_BETWEEN_SHARING) {
+          shareEqualChunks();
+        }
+      }
+      // one sweep in topological order; what a later node adds to an earlier one waits
+      for (int p = pending.nextSetBit(0); p >= 0; p = pending.nextSetBit(p + 1)) {
+        pending.clear(p);
+        process(nodeAtPosition[p]);
+      }
+    }
+  }
+
+  /**
+   * Lets points-to sets share the chunks that are equal, which are almost all in practice. It saves
+   * much of the memory, and the time to compare the chunks later.
+   *
+   * <p>Sets share chunks anyway if one was copied from the other. But equal chunks also come about
+   * independently, e.g. if two nodes get the same objects in different order. To find them, this
+   * looks up each chunk of each set in a table, and replaces it by the first one with equal
+   * contents. The table is only needed meanwhile.
+   */
+  void shareEqualChunks() {
+    mergesSinceSharing = 0;
+    ChunkTable table = new ChunkTable();
+    for (int n = 0; n < nodeCount; n++) {
+      if (pointsTo[n] != null) {
+        pointsTo[n].shareEqualChunks(table);
+      }
+      if (delta[n] != null) {
+        delta[n].shareEqualChunks(table);
+      }
+    }
+  }
+
+  /**
+   * Passes the delta of the node on.
+   *
+   * <p>The delta is taken from the node first. If the objects come back to the node through a
+   * cycle, or if more arrive, the node gets a new delta and is marked as pending again. Then the
+   * objects are used in four ways:
+   *
+   * <ol>
+   *   <li>They are reported to the call sites whose receiver is the node.
+   *   <li>They are added to all nodes that the node is copied to. Only this counts as {@link
+   *       #work}.
+   *   <li>For each load from the node, the cells of the objects are copied to its target.
+   *   <li>For each store to the node, its source is copied to the cells of the objects.
+   * </ol>
+   *
+   * <p>The last two create edges, along which {@link #addCopy} passes all objects that are already
+   * known.
+   *
+   * @param node the node at a pending position; without a delta, there is nothing to do
+   */
+  private void process(int node) {
+    ObjectSet objects = delta[node];
+    if (objects == null) {
+      return;
+    }
+    delta[node] = null;
+    if (sites[node] != null) {
+      report(node, objects);
+    }
+    IntArrayList targets = copies[node];
+    if (targets != null) {
+      work += targets.size();
+      for (int i = 0; i < targets.size(); i++) {
+        int target = find(targets.getInt(i));
+        if (target != node) {
+          addObjects(target, objects);
+        }
+      }
+    }
+    IntArrayList loaded = loads[node];
+    if (loaded != null) {
+      for (int i = 0; i < loaded.size(); i += 2) {
+        applyLoad(objects, loaded.getInt(i), loaded.getInt(i + 1));
+      }
+    }
+    IntArrayList stored = stores[node];
+    if (stored != null) {
+      for (int i = 0; i < stored.size(); i += 2) {
+        applyStore(objects, stored.getInt(i), stored.getInt(i + 1));
+      }
+    }
+  }
+
+  /**
+   * Merges the nodes of each cycle of copies, and orders the nodes topologically.
+   *
+   * <p>The nodes of a cycle pass all of their objects to each other, so that their points-to sets
+   * get equal, provided that they filter by the same type. So cycles are only searched for among
+   * copies between nodes with the same type mask. Nodes with different masks stay apart, as their
+   * points-to sets differ.
+   *
+   * <p>It works as follows:
+   *
+   * <ol>
+   *   <li>Find the strongly connected components of these copies.
+   *   <li>Merge all nodes of a component into the one with the smallest number. {@code common}
+   *       collects which objects all of them had, for {@link #finishMerge}.
+   *   <li>Let the edges lead to the representatives, and drop the duplicates that this causes.
+   *   <li>Order the nodes by all copies, whatever their masks.
+   * </ol>
+   */
+  void mergeCycles() {
+    int[] component =
+        new StrongComponents(
+                nodeCount, copies, this::find, (source, target) -> mask[source] == mask[target])
+            .components();
+    int[] first = new int[nodeCount];
+    Arrays.fill(first, -1);
+    ObjectSet[] common = new ObjectSet[nodeCount];
+    for (int n = 0; n < nodeCount; n++) {
+      if (representative[n] == n) {
+        int c = component[n];
+        if (first[c] < 0) {
+          first[c] = n;
+        } else {
+          merge(first[c], n, common);
+        }
+      }
+    }
+    for (int r = 0; r < nodeCount; r++) {
+      if (common[r] != null) {
+        finishMerge(r, common[r]);
+      }
+    }
+    removeDuplicateCopies();
+    order();
+  }
+
+  /**
+   * Moves all data of the node {@code n} to the node {@code r}, which represents it from now on:
+   * {@code r} gets the union of the points-to sets, deltas and unreported objects, and the edges
+   * and call sites of both. {@link #finishMerge} must follow when all nodes of the cycle are
+   * merged.
+   *
+   * @param common per representative: the objects that all nodes merged so far had, or null if this
+   *     is the first merge into it. It is intersected with the points-to set of {@code n}, as
+   *     {@code common \ (common \ other)}.
+   */
+  private void merge(int r, int n, ObjectSet[] common) {
+    if (common[r] == null) {
+      common[r] = pointsTo[r] == null ? new ObjectSet() : pointsTo[r].copy();
+      if (pointsTo[r] == null) {
+        pointsTo[r] = new ObjectSet();
+      }
+    }
+    ObjectSet other = pointsTo[n] == null ? new ObjectSet() : pointsTo[n];
+    // common = common and other
+    common[r] = common[r].minus(common[r].minus(other));
+    pointsTo[r].addAll(other);
+    if (delta[n] != null) {
+      if (delta[r] == null) {
+        delta[r] = delta[n];
+      } else {
+        delta[r].addAll(delta[n]);
+      }
+    }
+    copies[r] = concat(copies[r], copies[n]);
+    loads[r] = concat(loads[r], loads[n]);
+    stores[r] = concat(stores[r], stores[n]);
+    sites[r] = concat(sites[r], sites[n]);
+    if (unreported[n] != null) {
+      report(r, unreported[n]);
+    }
+    representative[n] = r;
+    pointsTo[n] = null;
+    delta[n] = null;
+    copies[n] = null;
+    loads[n] = null;
+    stores[n] = null;
+    sites[n] = null;
+    unreported[n] = null;
+  }
+
+  /**
+   * Appends {@code b} to {@code a}, where null stands for an empty list. Returns one of the two
+   * lists, to which the other one must not be used anymore.
+   */
+  private static IntArrayList concat(IntArrayList a, IntArrayList b) {
+    if (a == null) {
+      return b;
+    }
+    if (b != null) {
+      a.addAll(b);
+    }
+    return a;
+  }
+
+  /**
+   * Restores, after a merge, that each edge of a node has passed on all of its objects but the
+   * delta.
+   *
+   * <p>The representative now has the edges of all merged nodes. An object that each of them had
+   * was passed along all of these edges, or is in the delta. But an object that one of them lacked
+   * has not been passed along the edges of that node. So all objects that are not common are added
+   * to the delta, and reported to the call sites. For some edges this is a repetition, which
+   * changes nothing.
+   *
+   * <p>Also, the merged nodes often have the same loads and stores, of which one is kept.
+   *
+   * @param r the representative
+   * @param common the objects that all merged nodes had
+   */
+  private void finishMerge(int r, ObjectSet common) {
+    ObjectSet rest = pointsTo[r].minus(common);
+    if (!rest.isEmpty()) {
+      if (delta[r] == null) {
+        delta[r] = rest;
+      } else {
+        delta[r].addAll(rest);
+      }
+      if (sites[r] != null) {
+        report(r, rest);
+      }
+    }
+    loads[r] = withoutDuplicatePairs(loads[r]);
+    stores[r] = withoutDuplicatePairs(stores[r]);
+  }
+
+  /**
+   * The loads or stores without duplicates.
+   *
+   * @param pairs the list of field, node, field, node, and so on, or null
+   * @return a new list, in which the nodes are representatives: two loads of the same field are
+   *     also duplicates if their targets were merged
+   */
+  private IntArrayList withoutDuplicatePairs(IntArrayList pairs) {
+    if (pairs == null) {
+      return null;
+    }
+    LongOpenHashSet seen = new LongOpenHashSet();
+    IntArrayList result = new IntArrayList();
+    for (int i = 0; i < pairs.size(); i += 2) {
+      int other = find(pairs.getInt(i + 1));
+      if (seen.add(IntPairs.pair(pairs.getInt(i), other))) {
+        result.add(pairs.getInt(i));
+        result.add(other);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Lets all copies lead to representatives, and removes those that lead to the node itself or to
+   * the same target as another copy of the node. Afterwards {@link #copyCount} is exact.
+   *
+   * <p>To find duplicates without a set per node, {@code seenFrom} stores for each target the last
+   * node that had a copy to it. If that is the current node, the copy is a duplicate. The copies
+   * that are kept move to the front of the list, which is then truncated.
+   */
+  private void removeDuplicateCopies() {
+    int[] seenFrom = new int[nodeCount];
+    Arrays.fill(seenFrom, -1);
+    copyCount = 0;
+    for (int n = 0; n < nodeCount; n++) {
+      IntArrayList targets = copies[n];
+      if (targets != null) {
+        int kept = 0;
+        for (int i = 0; i < targets.size(); i++) {
+          int target = find(targets.getInt(i));
+          if (target != n && seenFrom[target] != n) {
+            seenFrom[target] = n;
+            targets.set(kept++, target);
+          }
+        }
+        targets.size(kept);
+        copyCount += kept;
+      }
+    }
+  }
+
+  /**
+   * Assigns the positions, such that a node comes before the nodes it is copied to. This is not
+   * possible for nodes in a cycle, i.e. one that {@link #mergeCycles} left because of different
+   * type masks. Such a cycle is put as a whole before the nodes it leads to.
+   *
+   * <p>Tarjan's algorithm finishes a component only after all components that can be reached from
+   * it. Hence the reverse order in which it finishes the nodes is the one that is needed. Merged
+   * nodes keep a position, too, but have no data. As {@link #pending} contains positions, it is
+   * built anew from the nodes that have a delta.
+   */
+  private void order() {
+    StrongComponents finder =
+        new StrongComponents(nodeCount, copies, this::find, (source, target) -> true);
+    finder.components();
+    pending.clear();
+    for (int i = 0; i < nodeCount; i++) {
+      int n = finder.finished()[nodeCount - 1 - i];
+      nodeAtPosition[i] = n;
+      position[n] = i;
+      if (delta[n] != null) {
+        pending.set(i);
+      }
+    }
+  }
+
+  // ---- type masks ----
+
+  /**
+   * The type mask for the declared type, which is created if there is none yet. All nodes of a type
+   * share a mask, so that each object is checked against the type only once, and so that {@link
+   * #mergeCycles} can compare masks by reference.
+   *
+   * @return {@link TypeMask#ALL} if nodes of this type can hold all objects
+   */
+  private TypeMask maskOf(Type declared) {
+    if (typeFilter.holdsAll(declared)) {
+      return TypeMask.ALL;
+    }
+    return masks.computeIfAbsent(declared, d -> new TypeMask(d, typeFilter, objects));
+  }
+}

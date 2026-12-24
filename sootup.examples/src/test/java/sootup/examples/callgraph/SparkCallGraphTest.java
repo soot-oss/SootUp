@@ -20,10 +20,12 @@ import sootup.core.jimple.common.stmt.InvokableStmt;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.Type;
 import sootup.java.core.views.JavaView;
+import sootup.spark.FlowStep;
 import sootup.spark.PointsToAnalysis;
 import sootup.spark.Spark;
 import sootup.spark.SparkCallGraphConfig;
 import sootup.spark.SparkOptions;
+import sootup.spark.node.AllocationNode;
 
 /** Spark examples, included in {@code docs/callgraph-spark.md}. */
 public class SparkCallGraphTest {
@@ -51,7 +53,6 @@ public class SparkCallGraphTest {
             .ignoreBaseObjects(false) // true: field-based instead of field-sensitive
             .typesForSites(false) // true: one abstract object per type, not per `new`
             .simpleEdgesBidirectional(false) // true: unification-based (Steensgaard-like)
-            .simplifySccs(false) // true: propagate each cycle of assignments once
             // accepted, but not implemented yet:
             .parmsAsFields(false)
             .returnsAsFields(false)
@@ -137,6 +138,17 @@ public class SparkCallGraphTest {
             view.getIdentifierFactory().getClassType("Triangle")),
         types);
     assertTrue(cg.containsMethod(mainMethod));
+
+    // --8<-- [start:explain]
+    System.out.println(pta.describe(square, mainMethod));
+    for (AllocationNode object : pta.reachingObjects(square, mainMethod)) {
+      List<FlowStep> steps = pta.explain(square, mainMethod, object).orElseThrow();
+      steps.forEach(System.out::println);
+    }
+    // --8<-- [end:explain]
+    for (AllocationNode object : pta.reachingObjects(square, mainMethod)) {
+      assertTrue(pta.explain(square, mainMethod, object).isPresent());
+    }
   }
 
   @Test

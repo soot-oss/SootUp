@@ -117,10 +117,9 @@ public class OnFlyCallGraphTest {
   }
 
   /**
-   * Regression test: under OTF, {@code x = x.f} is applied via {@link
-   * sootup.spark.IncrementalPointsToAnalysis#applyLoad}, which iterates {@code pts(x)} directly out
-   * of the shared points-to map. Before the fix, growing {@code pts(x)} mid-iteration (because base
-   * and target are the same local) threw {@link java.util.ConcurrentModificationException}.
+   * Regression test: under OTF, applying {@code x = x.f} iterates {@code pts(x)} and can grow it at
+   * the same time, because base and target are the same local. This once threw a {@link
+   * java.util.ConcurrentModificationException}.
    */
   @Test
   public void otfSelfReferentialFieldLoadDoesNotThrowConcurrentModificationException() {

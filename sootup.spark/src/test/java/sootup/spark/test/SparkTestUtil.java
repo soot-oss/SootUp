@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Collections;
 import lombok.experimental.UtilityClass;
 import org.graph4j.Graph;
+import sootup.core.jimple.common.constant.StringConstant;
 import sootup.core.signatures.FieldSignature;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.PackageName;
@@ -81,6 +82,15 @@ public class SparkTestUtil {
         .type(type)
         .allocationSite(site)
         .containingMethodSig(sig)
+        .build();
+  }
+
+  /** The object of a string constant, which is one object in all methods */
+  public static AllocationNode string(String text) {
+    return AllocationNode.builder()
+        .type(idFactory.getClassType("java.lang.String"))
+        .allocationSite(new StringConstant(text, idFactory.getClassType("java.lang.String")))
+        .containingMethodSig(ValueToNodeConversionVisitor.globalScope(idFactory))
         .build();
   }
 
