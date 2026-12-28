@@ -127,7 +127,7 @@ public class StmtToEdgeConversionTest {
     JAssignStmt assignStmt = new JAssignStmt(left, right, StmtPositionInfo.getNoStmtPositionInfo());
     MethodPAGStmtVisitor stmtVisitor =
         MethodPAGStmtVisitor.builder()
-            .PAG(methodPAG)
+            .pointsTo(new IncrementalPointsToAnalysis(methodPAG))
             .nodeFactory(new NodeFactory(SparkOptions.defaultOptions(), identifierFactory))
             .methodSignature(methodSig)
             .build();

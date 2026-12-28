@@ -22,7 +22,12 @@ package sootup.spark;
  * #L%
  */
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,8 +36,11 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import sootup.callgraph.AbstractCallGraphAlgorithm;
 import sootup.callgraph.CallGraph;
 import sootup.callgraph.MethodLookup;
@@ -40,6 +48,8 @@ import sootup.callgraph.invokedynamic.DynamicInvokeResolver;
 import sootup.callgraph.invokedynamic.DynamicInvokeTarget;
 import sootup.callgraph.invokedynamic.FunctionalObject;
 import sootup.callgraph.reflection.ReflectionModel;
+import sootup.core.jimple.basic.EquivKey;
+import sootup.core.jimple.common.Immediate;
 import sootup.core.jimple.common.Local;
 import sootup.core.jimple.common.Value;
 import sootup.core.jimple.common.expr.AbstractInstanceInvokeExpr;
@@ -54,13 +64,17 @@ import sootup.core.jimple.common.stmt.JAssignStmt;
 import sootup.core.jimple.common.stmt.JIdentityStmt;
 import sootup.core.jimple.common.stmt.JInvokeStmt;
 import sootup.core.jimple.common.stmt.JThrowStmt;
+import sootup.core.jimple.common.stmt.Stmt;
 import sootup.core.jimple.visitor.AbstractStmtVisitor;
 import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
+import sootup.core.types.PrimitiveType;
 import sootup.core.views.View;
+import sootup.spark.MethodBoundaryNodes.Boundary;
 import sootup.spark.node.AllocationNode;
 import sootup.spark.node.LambdaAllocationNode;
+import sootup.spark.node.Node;
 import sootup.spark.node.ValueToNodeConversionVisitor;
 
 @Slf4j
@@ -70,7 +84,6 @@ import sootup.spark.node.ValueToNodeConversionVisitor;
 public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   MethodSignature methodSignature;
-  PAG PAG;
   CallGraph callGraph;
   View view;
   NodeFactory nodeFactory;
@@ -89,6 +102,42 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   @Builder.Default Map<MethodSignature, List<FunctionalObject>> functionalObjects = Map.of();
 
+  /** The points-to analysis that gets the edges, and adds them to its PAG */
+  @Getter(AccessLevel.NONE)
+  @NonNull IncrementalPointsToAnalysis pointsTo;
+
+  /** The interfaces of the called methods, or null to compute them for this visitor only */
+  @Getter(AccessLevel.NONE)
+  @NonFinal
+  @Nullable MethodBoundaryNodes boundaryNodes;
+
+  /** CHA mode: the statements of the method, or null if they are not known */
+  @Getter(AccessLevel.NONE)
+  @Nullable Collection<Stmt> stmts;
+
+  /** CHA mode: the explicit calls of the method by their statement, see {@link #callsAt} */
+  @Getter(AccessLevel.NONE)
+  Map<InvokableStmt, List<CallGraph.Call>> callsByStmt = new HashMap<>();
+
+  /**
+   * CHA mode: the explicit calls whose statement is not one of the method's, by an equivalent
+   * statement of the method, see {@link #callsAt}
+   */
+  @Getter(AccessLevel.NONE)
+  Map<EquivKey<Stmt>, List<CallGraph.Call>> callsByEquivalentStmt = new HashMap<>();
+
+  /**
+   * CHA mode: the explicit calls whose statement is not one of the method's and is equivalent to
+   * none of them, see {@link #callsAt}
+   */
+  @Getter(AccessLevel.NONE)
+  List<CallGraph.Call> unmatchedCalls = new ArrayList<>();
+
+  /** CHA mode: whether the calls have been sorted into the three collections above */
+  @Getter(AccessLevel.NONE)
+  @NonFinal
+  boolean callsSorted;
+
   /** Captured invoke site whose targets are decided by the OTF builder via points-to. */
   public record PendingVirtualCall(
       MethodSignature srcSig, AbstractInvokeExpr expr, Optional<Value> lhs, InvokableStmt stmt) {}
@@ -103,7 +152,6 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
 
   /** Bag of OTF-only collaborators; null in CHA mode. */
   public record OtfContext(
-      IncrementalPointsToAnalysis propagator,
       OnTheFlyCallGraph callGraph,
       List<PendingVirtualCall> otfPendingVirtualCalls,
       MethodLookup methodLookup) {}
@@ -124,6 +172,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     } else { // regular assignment
       val left = stmt.getLeftOp();
       val right = stmt.getRightOp();
+      if (left.getType() instanceof PrimitiveType) {
+        return; // holds no objects
+      }
       val leftNode = nodeFactory.createNode(left, methodSignature);
       val rightNode = nodeFactory.createNode(right, methodSignature);
       if (leftNode.isPresent() && rightNode.isPresent()) {
@@ -134,7 +185,8 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
               .forEach(edge -> addPagEdge(edge.getKey(), edge.getValue()));
         }
       } else {
-        log.warn("Missing nodes for left: {} <- right: {}", left, right);
+        // e.g. an assignment of null
+        log.debug("Missing nodes for left: {} <- right: {}", left, right);
       }
     }
   }
@@ -173,13 +225,9 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
   }
 
-  /** Routes a PAG edge through the propagator when running OTF, plain PAG otherwise. */
-  private void addPagEdge(sootup.spark.node.Node source, sootup.spark.node.Node target) {
-    if (otfContext != null) {
-      otfContext.propagator().addEdge(source, target);
-    } else {
-      PAG.addEdge(source, target);
-    }
+  /** Adds an edge to the PAG through the points-to analysis */
+  private void addPagEdge(Node source, Node target) {
+    pointsTo.addEdge(source, target);
   }
 
   /**
@@ -208,8 +256,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
     }
     Set<MethodSignature> lambdaTargets = new HashSet<>();
     if (expr instanceof AbstractInstanceInvokeExpr instanceExpr) {
-      for (CallGraph.Call call : callGraph.callsFrom(methodSignature)) {
-        if (!call.invokableStmt().equals(stmt)) continue;
+      for (CallGraph.Call call : callsAt(stmt)) {
         MethodSignature targetSig = call.targetMethodSignature();
         for (FunctionalObject fo : functionalObjects.getOrDefault(targetSig, List.of())) {
           if (fo.answers(expr.getMethodSignature(), view.getTypeHierarchy())) {
@@ -219,8 +266,7 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
         }
       }
     }
-    callGraph.callsFrom(methodSignature).stream()
-        .filter(call -> !call.isImplicit())
+    callsAt(stmt).stream()
         .map(CallGraph.Call::targetMethodSignature)
         .distinct()
         .filter(targetMethodSig -> !lambdaTargets.contains(targetMethodSig))
@@ -235,6 +281,60 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
       if (call.isImplicit() && call.invokableStmt() == stmt) {
         installCallEdges(call.implicitInvocation(), Optional.empty(), call.targetMethodSignature());
       }
+    }
+  }
+
+  /**
+   * The explicit calls at the statement. A call graph that the client supplied may have been built
+   * on other instances of the statements, e.g. on another view, or on the body before reflective
+   * calls were made explicit. Such a call belongs to the statements that are equivalent to its own,
+   * as SootUp's call graph algorithms give equivalent statements the same targets. A call whose
+   * statement is equivalent to none belongs to every statement, which is sound but imprecise; this
+   * is logged. If the statements of the method are not known, calls are matched by identity only.
+   */
+  private List<CallGraph.Call> callsAt(InvokableStmt stmt) {
+    if (!callsSorted) {
+      sortCalls();
+    }
+    List<CallGraph.Call> calls = new ArrayList<>(callsByStmt.getOrDefault(stmt, List.of()));
+    calls.addAll(callsByEquivalentStmt.getOrDefault(new EquivKey<>(stmt), List.of()));
+    calls.addAll(unmatchedCalls);
+    return calls;
+  }
+
+  /** Sorts the explicit calls of the method by their statements, see {@link #callsAt} */
+  private void sortCalls() {
+    callsSorted = true;
+    Set<Stmt> known = stmts == null ? null : Collections.newSetFromMap(new IdentityHashMap<>());
+    Set<EquivKey<Stmt>> equivalents = stmts == null ? null : new HashSet<>();
+    if (stmts != null) {
+      for (Stmt s : stmts) {
+        known.add(s);
+        equivalents.add(new EquivKey<>(s));
+      }
+    }
+    for (CallGraph.Call call : callGraph.callsFrom(methodSignature)) {
+      if (call.isImplicit()) {
+        continue;
+      }
+      InvokableStmt callStmt = call.invokableStmt();
+      if (known == null || known.contains(callStmt)) {
+        callsByStmt.computeIfAbsent(callStmt, k -> new ArrayList<>()).add(call);
+      } else if (equivalents.contains(new EquivKey<Stmt>(callStmt))) {
+        callsByEquivalentStmt
+            .computeIfAbsent(new EquivKey<>(callStmt), k -> new ArrayList<>())
+            .add(call);
+      } else {
+        unmatchedCalls.add(call);
+      }
+    }
+    if (!unmatchedCalls.isEmpty()) {
+      log.warn(
+          "{} call(s) of the call graph from {} have statements that are not in its body, e.g. {};"
+              + " they are bound at every call in the method",
+          unmatchedCalls.size(),
+          methodSignature,
+          unmatchedCalls.get(0).invokableStmt());
     }
   }
 
@@ -293,39 +393,56 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   public void installCallEdges(
       AbstractInvokeExpr expr, Optional<Value> lhs, MethodSignature targetMethodSig) {
-    Optional<? extends SootMethod> sootMethodOpt =
-        view.getMethod(targetMethodSig).filter(SootMethod::hasBody);
-    if (sootMethodOpt.isEmpty()) return;
-    SootMethod sootMethod = sootMethodOpt.get();
-
-    if (expr instanceof AbstractInstanceInvokeExpr instanceExpr) {
-      val baseNode = nodeFactory.createNode(instanceExpr.getBase(), methodSignature);
-      val thisLocal = Optional.ofNullable(body(sootMethod).getThisLocal());
-      if (baseNode.isPresent() && thisLocal.isPresent()) {
-        val thisNode = nodeFactory.createNode(thisLocal.get(), targetMethodSig);
-        thisNode.ifPresent(node -> addPagEdge(baseNode.get(), node));
-      }
-    }
-
-    for (int i = 0; i < expr.getArgCount(); i++) {
-      val argNode = nodeFactory.createNode(expr.getArg(i), methodSignature);
-      val paramNode =
-          nodeFactory.createNode(body(sootMethod).getParameterLocal(i), targetMethodSig);
-      if (argNode.isPresent() && paramNode.isPresent()) {
-        addPagEdge(argNode.get(), paramNode.get());
-      }
-    }
-
-    lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
+    boundary(targetMethodSig)
         .ifPresent(
-            lhsNode ->
-                body(sootMethod)
-                    .getReturnValues()
-                    .forEach(
-                        returned ->
-                            nodeFactory
-                                .createNode(returned, targetMethodSig)
-                                .ifPresent(retOpNode -> addPagEdge(retOpNode, lhsNode))));
+            target -> {
+              if (expr instanceof AbstractInstanceInvokeExpr instanceExpr
+                  && target.thisNode() != null) {
+                nodeFactory
+                    .createNode(instanceExpr.getBase(), methodSignature)
+                    .ifPresent(base -> addPagEdge(base, target.thisNode()));
+              }
+              installArgumentAndResultEdges(expr, lhs, target);
+            });
+  }
+
+  /**
+   * Like {@link #installCallEdges}, but for a virtual call in OTF mode: of the objects that the
+   * receiver points to, only those flow to {@code this} that run the target. The caller passes them
+   * on, as it knows what each object dispatches to.
+   */
+  void installVirtualCallEdges(
+      AbstractInstanceInvokeExpr expr, Optional<Value> lhs, Boundary target) {
+    if (target.thisNode() != null) {
+      nodeFactory
+          .createNode(expr.getBase(), methodSignature)
+          .ifPresent(base -> pointsTo.addReceiverEdge(base, target.thisNode()));
+    }
+    installArgumentAndResultEdges(expr, lhs, target);
+  }
+
+  private void installArgumentAndResultEdges(
+      AbstractInvokeExpr expr, Optional<Value> lhs, Boundary target) {
+    for (int i = 0; i < expr.getArgCount(); i++) {
+      installArgumentEdge(expr.getArg(i), target.parameter(i));
+    }
+    installResultEdges(lhs, target);
+  }
+
+  private void installArgumentEdge(Immediate argument, @Nullable Node parameter) {
+    if (parameter != null) {
+      nodeFactory
+          .createNode(argument, methodSignature)
+          .ifPresent(argumentNode -> addPagEdge(argumentNode, parameter));
+    }
+  }
+
+  private void installResultEdges(Optional<Value> lhs, Boundary target) {
+    if (!target.returnValues().isEmpty()) {
+      lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
+          .ifPresent(
+              lhsNode -> target.returnValues().forEach(returned -> addPagEdge(returned, lhsNode)));
+    }
   }
 
   /**
@@ -341,20 +458,11 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
       InvokableStmt stmt,
       FunctionalObject fo,
       MethodSignature targetMethodSig) {
-    Optional<? extends SootMethod> sootMethodOpt =
-        view.getMethod(targetMethodSig).filter(SootMethod::hasBody);
-    if (sootMethodOpt.isEmpty()) return;
-    Body targetBody = body(sootMethodOpt.get());
+    Boundary target = boundary(targetMethodSig).orElse(null);
+    if (target == null) return;
     for (int j = 0; j < expr.getArgCount(); j++) {
-      val argNode = nodeFactory.createNode(expr.getArg(j), methodSignature);
-      val targetNode =
-          parameterLocal(targetBody, fo.samArgumentIndex(j))
-              .flatMap(local -> nodeFactory.createNode(local, targetMethodSig));
-      if (argNode.isPresent() && targetNode.isPresent()) {
-        addPagEdge(argNode.get(), targetNode.get());
-      }
+      installArgumentEdge(expr.getArg(j), parameterNode(target, fo.samArgumentIndex(j)));
     }
-    val lhsNode = lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature));
     if (fo.isConstructorReference()) {
       AllocationNode created =
           AllocationNode.builder()
@@ -362,21 +470,14 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
               .containingMethodSig(methodSignature)
               .allocationSite(stmt)
               .build();
-      lhsNode.ifPresent(node -> addPagEdge(created, node));
-      parameterLocal(targetBody, DynamicInvokeTarget.RECEIVER)
-          .flatMap(local -> nodeFactory.createNode(local, targetMethodSig))
+      lhs.flatMap(l -> nodeFactory.createNode(l, methodSignature))
           .ifPresent(node -> addPagEdge(created, node));
+      if (target.thisNode() != null) {
+        addPagEdge(created, target.thisNode());
+      }
       return;
     }
-    lhsNode.ifPresent(
-        node ->
-            targetBody
-                .getReturnValues()
-                .forEach(
-                    returned ->
-                        nodeFactory
-                            .createNode(returned, targetMethodSig)
-                            .ifPresent(retOpNode -> addPagEdge(retOpNode, node))));
+    installResultEdges(lhs, target);
   }
 
   /**
@@ -405,25 +506,24 @@ public class MethodPAGStmtVisitor extends AbstractStmtVisitor {
    */
   private void installCaptureEdges(
       JDynamicInvokeExpr expr, DynamicInvokeTarget target, MethodSignature targetMethodSig) {
-    Optional<? extends SootMethod> sootMethodOpt =
-        view.getMethod(targetMethodSig).filter(SootMethod::hasBody);
-    if (sootMethodOpt.isEmpty()) return;
-    Body targetBody = body(sootMethodOpt.get());
+    Boundary targetBoundary = boundary(targetMethodSig).orElse(null);
+    if (targetBoundary == null) return;
     for (int i = 0; i < expr.getArgCount(); i++) {
-      Optional<Local> targetLocal = parameterLocal(targetBody, target.captureParameterIndex(i));
-      val argNode = nodeFactory.createNode(expr.getArg(i), methodSignature);
-      val targetNode = targetLocal.flatMap(local -> nodeFactory.createNode(local, targetMethodSig));
-      if (argNode.isPresent() && targetNode.isPresent()) {
-        addPagEdge(argNode.get(), targetNode.get());
-      }
+      installArgumentEdge(
+          expr.getArg(i), parameterNode(targetBoundary, target.captureParameterIndex(i)));
     }
   }
 
-  /** The local holding parameter {@code index}, or the receiver for {@code RECEIVER}. */
-  private static Optional<Local> parameterLocal(Body body, int index) {
-    return index == DynamicInvokeTarget.RECEIVER
-        ? Optional.ofNullable(body.getThisLocal())
-        : Optional.of(body.getParameterLocal(index));
+  /** The node of parameter {@code index}, or of the receiver for {@code RECEIVER}. */
+  private static @Nullable Node parameterNode(Boundary target, int index) {
+    return index == DynamicInvokeTarget.RECEIVER ? target.thisNode() : target.parameter(index);
+  }
+
+  private Optional<Boundary> boundary(MethodSignature method) {
+    if (boundaryNodes == null) {
+      boundaryNodes = new MethodBoundaryNodes(view, nodeFactory, this::body);
+    }
+    return boundaryNodes.of(method);
   }
 
   private Body body(SootMethod method) {

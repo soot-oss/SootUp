@@ -26,22 +26,18 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import sootup.core.model.SootClass;
-import sootup.core.signatures.FieldSignature;
 import sootup.core.typehierarchy.TypeHierarchy;
 import sootup.core.types.ArrayType;
 import sootup.core.types.ClassType;
 import sootup.core.types.ReferenceType;
 import sootup.core.types.Type;
 import sootup.core.views.View;
-import sootup.spark.node.AllocationNode;
 import sootup.spark.node.SyntheticClassType;
-import sootup.spark.node.ValueToNodeConversionVisitor;
 
 /**
  * Filters points-to sets by declared type, like Soot's type masks: a node of declared type {@code
@@ -58,9 +54,6 @@ final class TypeFilter {
   private final TypeHierarchy hierarchy;
   private final ClassType objectType;
 
-  /** Per declared type and object type: whether the object can be held */
-  private final Map<Type, Map<Type, Boolean>> canHold = new HashMap<>();
-
   /** Per class: whether all of its superclasses and superinterfaces are in the view */
   private final Map<ClassType, Boolean> completeSupertypes = new HashMap<>();
 
@@ -71,7 +64,7 @@ final class TypeFilter {
     this.objectType = view.getIdentifierFactory().getClassType("java.lang.Object");
   }
 
-  /** A filter that keeps all objects */
+  /** A filter that keeps all objects, as with {@code SparkOptions#isIgnoreTypes()} */
   private TypeFilter() {
     this.enabled = false;
     this.view = null;
@@ -82,95 +75,73 @@ final class TypeFilter {
   /** The filter that keeps all objects, as with {@code SparkOptions#isIgnoreTypes()} */
   static final TypeFilter NONE = new TypeFilter();
 
-  /** Whether the filter checks types, i.e. SPARK does not ignore them */
-  boolean isEnabled() {
-    return enabled;
-  }
-
-  /**
-   * The objects of {@code incoming} that can be stored into the field of the object: for the
-   * elements of an array, those of its element type; for other fields, all of them. Arrays are
-   * covariant: a local typed Object[] may point to a String[], and storing an Integer through it
-   * compiles. Only at runtime does the JVM reject the store, with an ArrayStoreException; without
-   * this filter, SPARK would add the Integer to the String[]. Stores into fields are not filtered,
-   * as in Soot: Java only allows storing a value whose static type is a subtype of the field's, and
-   * the local it comes from already holds only objects of that type.
-   */
-  @NonNull Set<AllocationNode> filterArrayElements(
-      @NonNull AllocationNode object,
-      @NonNull FieldSignature field,
-      @NonNull Set<AllocationNode> incoming) {
-    if (object.getType() instanceof ArrayType arrayType && isArrayElementField(field)) {
-      return filter(arrayType.getElementType(), incoming);
-    }
-    return incoming;
-  }
-
-  private static boolean isArrayElementField(FieldSignature field) {
-    return field.getDeclClassType().equals(SyntheticClassType.GLOBAL)
-        && field.getName().equals(ValueToNodeConversionVisitor.ARRAY_ELEMENT_FIELD_NAME);
-  }
-
-  /** The objects of {@code incoming} that a node of the declared type can hold */
-  @NonNull Set<AllocationNode> filter(
-      @NonNull Type declared, @NonNull Set<AllocationNode> incoming) {
-    if (!enabled || incoming.isEmpty() || acceptsAll(declared)) {
-      return incoming;
-    }
-    Set<AllocationNode> canBeHeld = null;
-    for (AllocationNode o : incoming) {
-      boolean accepted = canHold(declared, o.getType());
-      if (!accepted && canBeHeld == null) {
-        // the first rejected object: all objects before it were accepted
-        canBeHeld = objectsBefore(o, incoming);
-      } else if (accepted && canBeHeld != null) {
-        canBeHeld.add(o);
-      }
-    }
-    return canBeHeld == null ? incoming : canBeHeld;
-  }
-
-  /**
-   * A copy of the objects that iterating {@code objects} yields before {@code object}, which it
-   * contains
-   */
-  private static Set<AllocationNode> objectsBefore(
-      AllocationNode object, Set<AllocationNode> objects) {
-    Set<AllocationNode> before = new LinkedHashSet<>();
-    for (AllocationNode o : objects) {
-      if (o == object) {
-        break;
-      }
-      before.add(o);
-    }
-    return before;
-  }
-
-  /** Whether a node of the declared type can hold an object of the given type */
-  boolean canHold(@NonNull Type declared, @NonNull Type heldType) {
-    if (!enabled || acceptsAll(declared) || declared.equals(heldType)) {
-      return true;
-    }
-    return canHold
-        .computeIfAbsent(declared, k -> new HashMap<>())
-        .computeIfAbsent(heldType, type -> computeCanHold(declared, type));
-  }
-
-  private boolean acceptsAll(Type declared) {
-    return !(declared instanceof ReferenceType)
+  /** Whether a node of the declared type can hold every object */
+  boolean holdsAll(@NonNull Type declared) {
+    return !enabled
+        || !(declared instanceof ReferenceType)
         || declared.equals(objectType)
         || declared instanceof SyntheticClassType;
   }
 
+  /** Whether a node of the declared type can hold an object of the given type */
+  boolean canHold(@NonNull Type declared, @NonNull Type heldType) {
+    if (holdsAll(declared) || declared.equals(heldType)) {
+      return true;
+    }
+    return computeCanHold(declared, heldType);
+  }
+
   private boolean computeCanHold(Type declared, Type object) {
     if (!(object instanceof ClassType || object instanceof ArrayType)
-        || object instanceof SyntheticClassType
-        || !known(declared)
-        || !known(object)) {
+        || object instanceof SyntheticClassType) {
       return true;
     }
     return hierarchy.isSubtype(declared, object)
-        || (object instanceof ClassType objectClass && !hasCompleteSupertypes(objectClass));
+        || !known(declared)
+        || (mayHaveUnknownSupertypes(object)
+            && (!known(object) || mayBeUnknownSubtype(declared, object)));
+  }
+
+  /** Whether the type or a supertype of it or of its elements is not in the view */
+  private boolean mayHaveUnknownSupertypes(Type type) {
+    if (type instanceof ArrayType arrayType) {
+      return mayHaveUnknownSupertypes(arrayType.getBaseType());
+    }
+    return type instanceof ClassType classType && !hasCompleteSupertypes(classType);
+  }
+
+  /**
+   * Whether the object type can be a subtype of the declared type through a supertype that is not
+   * in the view: e.g. an unknown superclass can implement every interface, but an unknown
+   * superinterface cannot extend a class.
+   */
+  private boolean mayBeUnknownSubtype(Type declared, Type object) {
+    if (declared instanceof ArrayType declaredArray && object instanceof ArrayType objectArray) {
+      // arrays are covariant
+      return declaredArray.getDimension() == objectArray.getDimension()
+          && mayBeUnknownSubtype(declaredArray.getBaseType(), objectArray.getBaseType());
+    }
+    if (!(declared instanceof ClassType declaredClass && object instanceof ClassType objectClass)) {
+      return false;
+    }
+    Optional<? extends SootClass> declaredSootClass = view.getClass(declaredClass);
+    if (declaredSootClass.isEmpty() || declaredSootClass.get().isInterface()) {
+      return !hasCompleteSupertypes(objectClass);
+    }
+    return !declaredSootClass.get().isFinal() && !hasCompleteSuperclasses(objectClass);
+  }
+
+  /** Whether all superclasses of the class but java.lang.Object are in the view */
+  private boolean hasCompleteSuperclasses(ClassType type) {
+    Optional<ClassType> current = Optional.of(type);
+    while (current.isPresent() && !current.get().equals(objectType)) {
+      Optional<? extends SootClass> sootClass = view.getClass(current.get());
+      if (sootClass.isEmpty()) {
+        return false;
+      }
+      current = sootClass.get().getSuperclass().map(ClassType.class::cast);
+    }
+    return true;
   }
 
   /** Whether the classes that the type consists of are in the view */

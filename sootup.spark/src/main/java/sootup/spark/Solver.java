@@ -24,6 +24,7 @@ package sootup.spark;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -34,9 +35,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.AccessLevel;
-import lombok.Getter;
 import lombok.NonNull;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import sootup.callgraph.CallGraph;
@@ -65,21 +66,19 @@ import sootup.core.model.Body;
 import sootup.core.model.SootMethod;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.signatures.MethodSubSignature;
-import sootup.core.types.ArrayType;
-import sootup.core.types.ClassType;
-import sootup.core.types.Type;
 import sootup.core.views.View;
 import sootup.spark.node.AllocationNode;
-import sootup.spark.node.LambdaAllocationNode;
-import sootup.spark.node.Node;
 
-@Getter
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 @Slf4j
 class Solver {
 
   private View view;
   private final MethodLookup methodLookup;
+
+  /** Finds the method that a virtual call runs on an object */
+  private final VirtualDispatch virtualDispatch;
+
   private CallGraph callGraph;
   private PAG pag;
   private List<MethodSignature> entryPoints;
@@ -126,8 +125,25 @@ class Solver {
   private Map<InvokableStmt, Set<EquivKey<AbstractInstanceInvokeExpr>>> otfImplicitInvokes =
       new IdentityHashMap<>();
 
-  /** Non-null only when {@link SparkOptions#isOnFlyCallGraph()} is set. */
   private IncrementalPointsToAnalysis incrementalAnalysis;
+
+  private NodeFactory nodeFactory;
+  private MethodBoundaryNodes boundaryNodes;
+
+  /**
+   * The bodies of the methods that calls have been bound to, or that have been searched for
+   * functional objects, but that are not processed themselves yet, see {@link #takeBody}
+   */
+  private Map<MethodSignature, Body> unprocessedBodies = new HashMap<>();
+
+  /**
+   * The methods whose bodies {@link #takeBody} has given out. Reading such a body again would
+   * create new statements, which no longer match those that the PAG and the call graph refer to.
+   */
+  private final Set<MethodSignature> processedMethods = new HashSet<>();
+
+  /** Whether {@link #solve()} was invoked: the PAG is built only once */
+  @NonFinal private boolean solved;
 
   /**
    * The defaults of the parameters are those of {@link SparkBuilder}.
@@ -147,6 +163,7 @@ class Solver {
       boolean seedEntryPointClinits) {
     this.view = view;
     this.methodLookup = new MethodLookup(view);
+    this.virtualDispatch = new VirtualDispatch(view, methodLookup);
     this.callResolver = callResolver;
     this.virtualCallResolver = virtualCallResolver;
     this.seedEntryPointClinits = seedEntryPointClinits;
@@ -158,6 +175,9 @@ class Solver {
     this.sparkOptions = sparkOptions;
     this.pag = new PAG(this.sparkOptions);
     this.typeFilter = new TypeFilter(view, !this.sparkOptions.isIgnoreTypes());
+    this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
+    this.nodeFactory = new NodeFactory(this.sparkOptions, view);
+    this.boundaryNodes = new MethodBoundaryNodes(view, this.nodeFactory, this::body);
     this.implicitCallContext =
         ImplicitCallContext.of(
             methodLookup,
@@ -174,7 +194,6 @@ class Solver {
                 + "since OTF mode grows its own call graph incrementally from the entry points");
       }
       this.callGraph = initialOnTheFlyCallGraph();
-      this.incrementalAnalysis = new IncrementalPointsToAnalysis(this.pag, this.typeFilter);
     } else {
       if (this.sparkOptions.isTypesForInvoke()) {
         log.warn(
@@ -182,7 +201,6 @@ class Solver {
                 + "while the call graph is built");
       }
       this.callGraph = callGraph != null ? callGraph : chaCallGraph();
-      this.incrementalAnalysis = null;
     }
   }
 
@@ -223,7 +241,15 @@ class Solver {
     }
   }
 
+  /**
+   * Builds the PAG, and in OTF mode the call graph, and solves the points-to sets. Only the first
+   * invocation does so: building the PAG again would read the bodies again, see {@link #takeBody}.
+   */
   void solve() {
+    if (solved) {
+      return;
+    }
+    solved = true;
     if (sparkOptions.isOnFlyCallGraph()) {
       solveOnTheFly();
     } else {
@@ -244,6 +270,8 @@ class Solver {
                         .add(fo));
       }
       methods.forEach(method -> buildMethodPAG(method, functionalObjects));
+      incrementalAnalysis.mergeCycles();
+      incrementalAnalysis.propagate();
     }
   }
 
@@ -313,26 +341,67 @@ class Solver {
     return targets;
   }
 
+  /** The body of the method with the calls that the models make explicit; kept for later */
   private Body body(SootMethod method) {
-    return dynamicInvokeResolver.desugar(
-        method, reflectionModel.resolve(method, method.getBody()), view);
+    if (processedMethods.contains(method.getSignature())) {
+      throw new IllegalStateException(
+          "The body of "
+              + method.getSignature()
+              + " was processed already and must not be read again");
+    }
+    return unprocessedBodies.computeIfAbsent(
+        method.getSignature(),
+        k ->
+            dynamicInvokeResolver.desugar(
+                method, reflectionModel.resolve(method, method.getBody()), view));
+  }
+
+  /**
+   * The body of the method in order to process it, which happens once. What calls need of it is
+   * kept in {@link #boundaryNodes}, so the body itself is not needed afterwards.
+   */
+  private Body takeBody(SootMethod method) {
+    boundaryNodes.of(method.getSignature());
+    Body body = body(method);
+    unprocessedBodies.remove(method.getSignature());
+    processedMethods.add(method.getSignature());
+    return body;
+  }
+
+  /**
+   * The visitor that adds the PAG edges of the method, in both modes.
+   *
+   * @param stmts CHA mode: the statements of the method; null in OTF mode
+   * @param functionalObjects CHA mode: the functional objects of the call graph's methods
+   * @param otfContext OTF mode: what the visitor needs to grow the call graph; null in CHA mode
+   */
+  private MethodPAGStmtVisitor visitor(
+      MethodSignature method,
+      @Nullable Collection<Stmt> stmts,
+      Map<MethodSignature, List<FunctionalObject>> functionalObjects,
+      MethodPAGStmtVisitor.@Nullable OtfContext otfContext) {
+    return MethodPAGStmtVisitor.builder()
+        .methodSignature(method)
+        .callGraph(callGraph)
+        .view(view)
+        .nodeFactory(nodeFactory)
+        .pointsTo(incrementalAnalysis)
+        .boundaryNodes(boundaryNodes)
+        .reflectionModel(reflectionModel)
+        .dynamicInvokeResolver(dynamicInvokeResolver)
+        .stmts(stmts)
+        .functionalObjects(functionalObjects)
+        .otfContext(otfContext)
+        .build();
   }
 
   private void buildMethodPAG(
       SootMethod method, Map<MethodSignature, List<FunctionalObject>> functionalObjects) {
     if (!method.hasBody()) return;
+    Body body = takeBody(method);
     MethodPAGStmtVisitor stmtVisitor =
-        MethodPAGStmtVisitor.builder()
-            .methodSignature(method.getSignature())
-            .PAG(pag)
-            .callGraph(callGraph)
-            .view(view)
-            .nodeFactory(new NodeFactory(sparkOptions, view))
-            .reflectionModel(reflectionModel)
-            .dynamicInvokeResolver(dynamicInvokeResolver)
-            .functionalObjects(functionalObjects)
-            .build();
-    body(method).getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
+        visitor(method.getSignature(), body.getStmts(), functionalObjects, null);
+    body.getStmts().forEach(stmt -> stmt.accept(stmtVisitor));
   }
 
   /**
@@ -343,12 +412,10 @@ class Solver {
    */
   private void solveOnTheFly() {
     MutableCallGraph cg = (MutableCallGraph) callGraph;
-    NodeFactory nodeFactory = new NodeFactory(sparkOptions, view);
     Deque<MethodSignature> worklist = new ArrayDeque<>(callGraph.getEntryMethods());
     Set<MethodSignature> processed = new HashSet<>();
     Map<MethodSignature, MethodPAGStmtVisitor> visitors = new HashMap<>();
     List<MethodPAGStmtVisitor.PendingVirtualCall> pending = new ArrayList<>();
-    Set<ResolvedVirtualCall> resolved = new HashSet<>();
     Map<MethodSignature, Body> bodies = new HashMap<>();
     OnTheFlyCallGraph otfCallGraph =
         new OnTheFlyCallGraph(view, cg, worklist, callResolver, virtualCallResolver);
@@ -362,6 +429,10 @@ class Solver {
                 otfCallGraph,
                 staticInitializerCalls::staticInitializersOf)
             : null;
+
+    VirtualCalls virtualCalls =
+        new VirtualCalls(
+            incrementalAnalysis, nodeFactory, boundaryNodes, virtualDispatch, otfCallGraph);
 
     boolean changed = true;
     while (changed) {
@@ -377,21 +448,13 @@ class Solver {
         // as in the call graph algorithms, before the body is visited
         CallFilter callFilter = otfCallGraph.callFilterOf(method);
         MethodPAGStmtVisitor visitor =
-            MethodPAGStmtVisitor.builder()
-                .methodSignature(sig)
-                .PAG(pag)
-                .callGraph(cg)
-                .view(view)
-                .nodeFactory(nodeFactory)
-                .otfContext(
-                    new MethodPAGStmtVisitor.OtfContext(
-                        incrementalAnalysis, otfCallGraph, pending, methodLookup))
-                .reflectionModel(reflectionModel)
-                .dynamicInvokeResolver(dynamicInvokeResolver)
-                .build();
+            visitor(
+                sig,
+                null,
+                Map.of(),
+                new MethodPAGStmtVisitor.OtfContext(otfCallGraph, pending, methodLookup));
         visitors.put(sig, visitor);
-        Body body = body(method);
-        bodies.put(sig, body);
+        Body body = takeBody(method);
         body.getStmts().forEach(stmt -> stmt.accept(visitor));
         addStaticInitializerCalls(method, body, callFilter, otfCallGraph);
         for (Stmt stmt : body.getStmts()) {
@@ -399,10 +462,12 @@ class Solver {
               && stmt.asInvokableStmt().getInvokeExpr().isPresent()
               && callFilter.resolves(stmt.asInvokableStmt())) {
             InvokableStmt call = stmt.asInvokableStmt();
-            addImplicitCalls(sig, body, call, pending, implicitCallContext);
-            if (virtualCall(call).isPresent()
-                && implicitCallModel.mayApply(implicitCallContext, call)) {
-              implicitCallSitesWithoutTargets.add(new CallSite(sig, call));
+            if (implicitCallModel.mayApply(implicitCallContext, call)) {
+              bodies.put(sig, body);
+              addImplicitCalls(sig, body, call, pending, implicitCallContext);
+              if (virtualCall(call).isPresent()) {
+                implicitCallSitesWithoutTargets.add(new CallSite(sig, call));
+              }
             }
           }
         }
@@ -415,39 +480,14 @@ class Solver {
       // 2. Bring points-to up to date with the edges added so far.
       incrementalAnalysis.propagate();
 
-      // 3. Resolve pending virtual call sites against current points-to results.
-      Set<CallSite> newTargets = new LinkedHashSet<>();
+      // 3. Resolve the virtual calls on the objects that are new at their receivers.
       for (MethodPAGStmtVisitor.PendingVirtualCall call : pending) {
         InvokableStmt callSite = implicitCallSites.getOrDefault(call.stmt(), call.stmt());
-        AbstractInstanceInvokeExpr expr = (AbstractInstanceInvokeExpr) call.expr();
-        Optional<Node> receiver = nodeFactory.createNode(expr.getBase(), call.srcSig());
-        if (receiver.isEmpty()) continue;
-        Set<AllocationNode> reaching = incrementalAnalysis.reachingObjects(receiver.get());
-        for (AllocationNode o : reaching) {
-          FunctionalObject fo = answeringFunctionalObject(o, expr);
-          MethodSignature targetSig = target(o, expr).orElse(null);
-          if (targetSig == null) continue;
-          ResolvedVirtualCall key = new ResolvedVirtualCall(call.srcSig(), call.stmt(), targetSig);
-          if (!resolved.add(key)) continue;
-
-          CallGraph.Call newCall =
-              callSite == call.stmt()
-                  ? new CallGraph.Call(call.srcSig(), targetSig, callSite)
-                  : new CallGraph.Call(call.srcSig(), targetSig, callSite, expr);
-          if (!otfCallGraph.addCall(newCall)) continue;
-          if (!newCall.isImplicit()) {
-            newTargets.add(new CallSite(call.srcSig(), callSite));
-          }
-          // Install this/param/return edges via the source method's visitor.
-          MethodPAGStmtVisitor sourceVisitor = visitors.get(call.srcSig());
-          if (sourceVisitor != null && fo != null) {
-            sourceVisitor.installLambdaCallEdges(expr, call.lhs(), call.stmt(), fo, targetSig);
-          } else if (sourceVisitor != null) {
-            sourceVisitor.installCallEdges(expr, call.lhs(), targetSig);
-          }
-          changed = true;
-        }
+        virtualCalls.add(call, callSite, visitors.get(call.srcSig()));
       }
+      pending.clear();
+      Set<CallSite> newTargets = new LinkedHashSet<>();
+      changed |= virtualCalls.resolve(newTargets);
 
       // 4. Resolve reflective calls against current points-to results.
       if (reflectiveCalls != null && reflectiveCalls.resolve()) {
@@ -456,8 +496,13 @@ class Solver {
 
       // 5. Implicit call rules fire by the targets of a call: ask again for calls with new ones.
       for (CallSite site : newTargets) {
-        if (addImplicitCalls(
-            site.source(), bodies.get(site.source()), site.stmt(), pending, implicitCallContext)) {
+        if (implicitCallModel.mayApply(implicitCallContext, site.stmt())
+            && addImplicitCalls(
+                site.source(),
+                bodies.get(site.source()),
+                site.stmt(),
+                pending,
+                implicitCallContext)) {
           changed = true;
         }
       }
@@ -468,25 +513,6 @@ class Solver {
         changed = implicitCallsWithoutTargets(bodies, pending);
       }
     }
-  }
-
-  /** The functional object of {@code o} if it answers the call {@code expr}, else null. */
-  private FunctionalObject answeringFunctionalObject(
-      AllocationNode o, AbstractInstanceInvokeExpr expr) {
-    return o instanceof LambdaAllocationNode lambda
-            && lambda
-                .getFunctionalObject()
-                .answers(expr.getMethodSignature(), view.getTypeHierarchy())
-        ? lambda.getFunctionalObject()
-        : null;
-  }
-
-  /** The method that the virtual or interface call {@code expr} runs on the object {@code o}. */
-  private Optional<MethodSignature> target(AllocationNode o, AbstractInstanceInvokeExpr expr) {
-    FunctionalObject fo = answeringFunctionalObject(o, expr);
-    return fo != null
-        ? Optional.of(fo.dispatchedImplementation(view))
-        : dispatch(o.getType(), expr.getBase().getType(), expr.getMethodSignature());
   }
 
   /**
@@ -552,12 +578,12 @@ class Solver {
       PointsToAnalysis pta, MethodSignature source, AbstractInstanceInvokeExpr expr) {
     Set<MethodSignature> targets = new HashSet<>();
     for (AllocationNode o : pta.reachingObjects(expr.getBase(), source)) {
-      target(o, expr).ifPresent(targets::add);
+      virtualDispatch.target(o, expr).ifPresent(targets::add);
     }
     return targets;
   }
 
-  private record CallSite(MethodSignature source, InvokableStmt stmt) {}
+  record CallSite(MethodSignature source, InvokableStmt stmt) {}
 
   /**
    * OTF mode: adds the calls to the static initializers that the statements of the method trigger,
@@ -570,23 +596,32 @@ class Solver {
     }
   }
 
-  /**
-   * Resolves a virtual / interface call given the runtime type of the receiver and the static type
-   * of the receiver local, which the receiver must fit.
-   */
-  private Optional<MethodSignature> dispatch(
-      Type allocType, Type declaredType, MethodSignature calledSig) {
-    if (allocType instanceof ArrayType) {
-      // an array runs the methods of java.lang.Object
-      allocType = view.getIdentifierFactory().getClassType("java.lang.Object");
-    }
-    if (!(allocType instanceof ClassType ct)) return Optional.empty();
-    // resolves calledSig, then selects the method the receiver class runs; cached
-    return methodLookup.dispatch(ct, declaredType, calledSig).map(SootMethod::getSignature);
+  View getView() {
+    return view;
   }
 
-  private record ResolvedVirtualCall(
-      MethodSignature srcSig,
-      sootup.core.jimple.common.stmt.InvokableStmt stmt,
-      MethodSignature targetSig) {}
+  SparkOptions getSparkOptions() {
+    return sparkOptions;
+  }
+
+  /** The call graph that the PAG was built on, or in OTF mode, the one that was built */
+  CallGraph getCallGraph() {
+    return callGraph;
+  }
+
+  PAG getPag() {
+    return pag;
+  }
+
+  VirtualDispatch getVirtualDispatch() {
+    return virtualDispatch;
+  }
+
+  NodeFactory getNodeFactory() {
+    return nodeFactory;
+  }
+
+  IncrementalPointsToAnalysis getIncrementalAnalysis() {
+    return incrementalAnalysis;
+  }
 }
