@@ -73,7 +73,7 @@ jobs:
 
       - name: jacoco-badge-generator
         id: jacoco
-        uses: cicirello/jacoco-badge-generator@72266185b7ee48a6fd74eaf0238395cc8b14fef8 # v2.12.1
+        uses: cicirello/jacoco-badge-generator@901871ba870b5c091966183330ccc8faf8c0a770 # v2.13.0
         with:
           jacoco-csv-file: sootup.report/target/jacoco-aggregate/jacoco.csv
 
