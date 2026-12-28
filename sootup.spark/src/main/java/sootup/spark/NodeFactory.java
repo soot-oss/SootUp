@@ -105,6 +105,12 @@ public class NodeFactory {
     return ValueToNodeConversionVisitor.globalField(field, globalScope);
   }
 
+  /** A variable that all methods share. The name must not be one that a local can have. */
+  @NonNull
+  VariableNode globalVariable(@NonNull String name, @NonNull Type type) {
+    return VariableNode.builder().name(name).type(type).containingMethodSig(globalScope).build();
+  }
+
   /**
    * The object of the given type created at the given site, see {@link
    * ValueToNodeConversionVisitor#allocation(SparkOptions, Type, MethodSignature, Object)}.

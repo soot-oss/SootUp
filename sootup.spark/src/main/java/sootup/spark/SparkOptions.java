@@ -55,7 +55,12 @@ public class SparkOptions {
   @Builder.Default boolean typesForSites = false; // Group allocations by run-time type
   @Builder.Default boolean mergeStringBuffer = true; // Group StringBuffer allocations
 
-  @Builder.Default boolean simulateNatives = true; // Model standard library native methods
+  /**
+   * Has no effect: JDK methods without a body are modeled by {@link
+   * SparkBuilder#nativeMethodModels(java.util.List)}.
+   */
+  @Deprecated @Builder.Default boolean simulateNatives = true;
+
   @Builder.Default boolean simpleEdgesBidirectional = false; // For unification-based analysis
   @Builder.Default boolean onFlyCallGraph = false; // Build interprocedural edges dynamically
 

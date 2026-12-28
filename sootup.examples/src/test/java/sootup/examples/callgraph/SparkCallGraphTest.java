@@ -56,7 +56,6 @@ public class SparkCallGraphTest {
             .parmsAsFields(false)
             .returnsAsFields(false)
             .mergeStringBuffer(true)
-            .simulateNatives(true)
             .build();
     // --8<-- [end:options]
     CallGraph cg =

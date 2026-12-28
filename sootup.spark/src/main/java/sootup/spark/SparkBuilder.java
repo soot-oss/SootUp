@@ -50,6 +50,7 @@ public final class SparkBuilder {
       DynamicInvokeResolver.bootstrapMethodHandles();
 
   @NonNull private ImplicitCallModel implicitCallModel = ImplicitCallModel.threadStart();
+  @NonNull private List<NativeMethodModel> nativeMethodModels = NativeMethodModel.jdk();
 
   /** The call resolver for the view, as the default depends on it */
   @NonNull private Function<View, CallResolver> callResolver = DefaultCallResolver::new;
@@ -108,6 +109,16 @@ public final class SparkBuilder {
     return this;
   }
 
+  /**
+   * How objects flow through JDK methods without a body to analyze; an empty list models none.
+   * Default: {@link NativeMethodModel#jdk()}
+   */
+  @NonNull
+  public SparkBuilder nativeMethodModels(@NonNull List<NativeMethodModel> nativeMethodModels) {
+    this.nativeMethodModels = nativeMethodModels;
+    return this;
+  }
+
   /** Default: the {@link DefaultCallResolver} of the view */
   @NonNull
   public SparkBuilder callResolver(@NonNull CallResolver callResolver) {
@@ -141,6 +152,7 @@ public final class SparkBuilder {
             reflectionModel,
             dynamicInvokeResolver,
             implicitCallModel,
+            nativeMethodModels,
             callResolver.apply(view),
             virtualCallResolver,
             seedEntryPointClinits));
