@@ -25,7 +25,14 @@ package sootup.jimple.frontend;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import sootup.core.model.ClassModifier;
+import sootup.core.model.FieldModifier;
+import sootup.core.model.MethodModifier;
 import sootup.core.model.SourceType;
 import sootup.core.signatures.MethodSignature;
 import sootup.core.types.ClassType;
@@ -35,6 +42,26 @@ import sootup.interceptors.DeadAssignmentEliminator;
 import sootup.java.core.views.JavaView;
 
 public class JimpleStringAnalysisInputLocationTest {
+
+  @Test
+  @ResourceLock(Resources.LOCALE)
+  public void testModifiersUnderTurkishLocale() {
+    Locale original = Locale.getDefault();
+    try {
+      Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+      String source = "public class Example { private int field; public void run() { return; } }";
+      JavaView view = new JavaView(new JimpleStringAnalysisInputLocation(source));
+      var type = view.getIdentifierFactory().getClassType("Example");
+      var clazz = view.getClass(type).orElseThrow();
+      assertEquals("public", ClassModifier.toString(EnumSet.copyOf(clazz.getModifiers())));
+      var field = clazz.getFields().iterator().next();
+      assertEquals("private", FieldModifier.toString(EnumSet.copyOf(field.getModifiers())));
+      var method = clazz.getMethods().iterator().next();
+      assertEquals("public", MethodModifier.toString(EnumSet.copyOf(method.getModifiers())));
+    } finally {
+      Locale.setDefault(original);
+    }
+  }
 
   @Test
   public void testInvalidInput() {

@@ -4,7 +4,7 @@ package sootup.jimple.frontend;
  * #%L
  * SootUp\
  * %%
- * Copyright (C) 1997 - 2024 Raja Vallée-Rai and others
+ * Copyright (C) 1997 - 2024 Raja VallÃ©e-Rai and others
  * %%
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as
@@ -161,7 +161,7 @@ public abstract class ClassVisitor extends JimpleBaseVisitor<Boolean> {
 
   EnumSet<ClassModifier> getClassModifiers(List<JimpleParser.Class_modifierContext> modifier) {
     return modifier.stream()
-        .map(modContext -> ClassModifier.valueOf(modContext.getText().toUpperCase()))
+        .map(modContext -> ClassModifier.valueOf(modContext.getText().toUpperCase(Locale.ROOT)))
         .collect(Collectors.toCollection(() -> EnumSet.noneOf(ClassModifier.class)));
   }
 
@@ -174,14 +174,14 @@ public abstract class ClassVisitor extends JimpleBaseVisitor<Boolean> {
               if (modContext.getText().equalsIgnoreCase("TRANSIENT")) {
                 return MethodModifier.valueOf("VARARGS");
               }
-              return MethodModifier.valueOf(modContext.getText().toUpperCase());
+              return MethodModifier.valueOf(modContext.getText().toUpperCase(Locale.ROOT));
             })
         .collect(Collectors.toCollection(() -> EnumSet.noneOf(MethodModifier.class)));
   }
 
   EnumSet<FieldModifier> getFieldModifiers(List<JimpleParser.Field_modifierContext> modifier) {
     return modifier.stream()
-        .map(modContext -> FieldModifier.valueOf(modContext.getText().toUpperCase()))
+        .map(modContext -> FieldModifier.valueOf(modContext.getText().toUpperCase(Locale.ROOT)))
         .collect(Collectors.toCollection(() -> EnumSet.noneOf(FieldModifier.class)));
   }
 }

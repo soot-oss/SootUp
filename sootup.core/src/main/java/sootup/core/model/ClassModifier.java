@@ -6,7 +6,7 @@ package sootup.core.model;
  * #%L
  * Soot - a J*va Optimization Framework
  * %%
- * Copyright (C) 1997-2020 Raja Vallee-Rai, Jan Martin Persch, Christian Brüggemann and others
+ * Copyright (C) 1997-2020 Raja Vallee-Rai, Jan Martin Persch, Christian BrÃ¼ggemann and others
  * %%
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as
@@ -25,6 +25,7 @@ package sootup.core.model;
  */
 
 import java.util.EnumSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.NonNull;
@@ -180,7 +181,9 @@ public enum ClassModifier {
   @NonNull
   // depends on the natural order of the Enums!
   public static String toString(@NonNull EnumSet<ClassModifier> m) {
-    return m.stream().map((mod) -> mod.name().toLowerCase()).collect(Collectors.joining(" "));
+    return m.stream()
+        .map((mod) -> mod.name().toLowerCase(Locale.ROOT))
+        .collect(Collectors.joining(" "));
   }
 
   /**

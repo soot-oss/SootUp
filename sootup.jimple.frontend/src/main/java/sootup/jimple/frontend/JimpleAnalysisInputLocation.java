@@ -4,7 +4,7 @@ package sootup.jimple.frontend;
  * #%L
  * SootUp
  * %%
- * Copyright (C) 1997 - 2024 Raja Vallée-Rai and others
+ * Copyright (C) 1997 - 2024 Raja VallÃ©e-Rai and others
  * %%
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as
@@ -132,7 +132,7 @@ public class JimpleAnalysisInputLocation implements AnalysisInputLocation {
   public Optional<SootClassSource> getClassSource(@NonNull ClassType type, @NonNull View view) {
     final JimpleClassProvider classProvider = new JimpleClassProvider(bodyInterceptors, view);
 
-    final String ext = classProvider.getHandledFileType().toString().toLowerCase();
+    final String ext = classProvider.getHandledFileType().toString().toLowerCase(Locale.ROOT);
 
     // is file under path:  with name package.subpackage.class.jimple
     Path pathToClass = path.resolve(type.getFullyQualifiedName() + "." + ext);
