@@ -300,6 +300,11 @@ real run in a log. `TamiflexReflectionModel` rewrites each logged call into plai
 --8<-- "sootup.examples/src/test/java/sootup/examples/callgraph/CallGraphOptionsTest.java:reflection-tamiflex"
 ```
 
+Newer versions of TamiFlex also log calls through method handles (`MethodHandle.invoke`, `invokeExact` and
+`invokeWithArguments`), which the model treats in the same way. If a handle was derived from another one, e.g. by
+`bindTo`, the log does not tell how. Then each parameter of the target may receive each argument at the call site,
+and values bound to the handle earlier are missing.
+
 `ReflectionModel` is a functional interface, so you can wrap a model or write your own. A model must
 return the same body every time it is asked about the same method: CHA, RTA, Spark and Qilin may ask
 more than once. To model more reflective APIs, extend `AbstractReflectionModel`. It finds the

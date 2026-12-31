@@ -7,3 +7,6 @@ from https://github.com/secure-software-engineering/tamiflex/pull/15 (xaerru/tam
     cat out-*/refl.log | sort -u > refl.log
 
 JDK-internal entries kept on purpose (parser robustness). Editing sources shifts line numbers -> re-record.
+
+The `MethodHandle.invoke` entries (`tfx.HandleInvoke`) were recorded with
+https://github.com/secure-software-engineering/tamiflex/pull/44, and only these were added to the log.

@@ -301,6 +301,96 @@ public class TamiflexReflectionModel extends AbstractReflectionModel {
     return ret;
   }
 
+  @Override
+  protected List<Stmt> transformMethodHandleInvoke(MethodContext ctx, InvokableStmt s) {
+    // <java.lang.invoke.MethodHandle: R invokeExact(A1,..,An)>, invoke and invokeWithArguments
+    Set<String> targets = targetsOf(ctx, ReflectionKind.MethodHandleInvoke, s);
+    if (targets.isEmpty()) {
+      return Collections.emptyList();
+    }
+    List<Stmt> ret = new ArrayList<>();
+    AbstractInvokeExpr handleInvoke = s.getInvokeExpr().get();
+    boolean passesArray = handleInvoke.getMethodSignature().getName().equals("invokeWithArguments");
+    List<Immediate> args = passesArray ? Collections.emptyList() : handleInvoke.getArgs();
+    Local anyArg = null;
+    for (String target : targets) {
+      MethodSignature sig = idf.parseMethodSignature(target);
+      Optional<? extends SootMethod> method = view.getMethod(sig);
+      if (method.isEmpty()) {
+        continue;
+      }
+      boolean isConstructor = sig.getName().equals("<init>");
+      boolean hasReceiver = !method.get().isStatic() && !isConstructor;
+      int paramCount = method.get().getParameterCount();
+      Immediate receiver = null;
+      List<Immediate> targetArgs;
+      if (!passesArray && args.size() == paramCount + (hasReceiver ? 1 : 0)) {
+        receiver = hasReceiver ? args.get(0) : null;
+        targetArgs = args.subList(hasReceiver ? 1 : 0, args.size());
+      } else {
+        // The handle was derived from the target, e.g. by bindTo or dropArguments, and the log does
+        // not tell how. Hence, each parameter may receive each argument.
+        if (anyArg == null) {
+          anyArg = mergeReferenceArgs(ctx, handleInvoke, passesArray, ret);
+        }
+        receiver = anyArg;
+        targetArgs = argsFor(paramCount, anyArg);
+      }
+      if (isConstructor) {
+        Local object =
+            Jimple.newLocal(
+                "newObject/" + ctx.builder().getLocals().size(), sig.getDeclClassType());
+        ctx.builder().addLocal(object);
+        ret.add(new JAssignStmt(object, new JNewExpr(sig.getDeclClassType()), noPos()));
+        ret.add(new JInvokeStmt(new JSpecialInvokeExpr(object, sig, targetArgs), noPos()));
+        if (s instanceof JAssignStmt assign
+            && assign.getLeftOp().getType() instanceof ReferenceType) {
+          ret.add(new JAssignStmt(assign.getLeftOp(), object, noPos()));
+        }
+        continue;
+      }
+      AbstractInvokeExpr ie;
+      if (!hasReceiver) {
+        ie = new JStaticInvokeExpr(sig, targetArgs);
+      } else if (receiver instanceof Local base) {
+        ie =
+            view.getClass(sig.getDeclClassType()).map(SootClass::isInterface).orElse(false)
+                ? new JInterfaceInvokeExpr(base, sig, targetArgs)
+                : new JVirtualInvokeExpr(base, sig, targetArgs);
+      } else {
+        continue;
+      }
+      // A derived handle may return something else than the target, e.g. after filterReturnValue
+      if (s instanceof JAssignStmt assign
+          && assign.getLeftOp().getType() instanceof ReferenceType
+          && sig.getType() instanceof ReferenceType) {
+        ret.add(new JAssignStmt(assign.getLeftOp(), ie, noPos()));
+      } else {
+        ret.add(new JInvokeStmt(ie, noPos()));
+      }
+    }
+    return ret;
+  }
+
+  /**
+   * A new local to which all arguments of reference type are assigned; appends to {@code stmts}.
+   */
+  private Local mergeReferenceArgs(
+      MethodContext ctx, AbstractInvokeExpr invoke, boolean passesArray, List<Stmt> stmts) {
+    Local any = Jimple.newLocal("anyArg/" + ctx.builder().getLocals().size(), objectType);
+    ctx.builder().addLocal(any);
+    stmts.add(new JAssignStmt(any, NullConstant.getInstance(), noPos()));
+    for (Immediate arg : invoke.getArgs()) {
+      if (passesArray && arg instanceof Local array && array.getType() instanceof ArrayType) {
+        JArrayRef element = Jimple.newArrayRef(array, IntConstant.getInstance(0));
+        stmts.add(new JAssignStmt(any, element, noPos()));
+      } else if (!passesArray && arg.getType() instanceof ReferenceType) {
+        stmts.add(new JAssignStmt(any, arg, noPos()));
+      }
+    }
+    return any;
+  }
+
   /** Field ref for a reflective access to {@code fieldSignature} on {@code base}, if resolvable. */
   private Optional<JFieldRef> fieldRef(String fieldSignature, Value base) {
     Optional<? extends SootField> field = view.getField(idf.parseFieldSignature(fieldSignature));
@@ -441,7 +531,7 @@ public class TamiflexReflectionModel extends AbstractReflectionModel {
   private boolean isKnownTarget(ReflectionKind kind, String mappedTarget) {
     return switch (kind) {
       case ClassNewInstance -> view.getClass(idf.getClassType(mappedTarget)).isPresent();
-      case ConstructorNewInstance, MethodInvoke ->
+      case ConstructorNewInstance, MethodInvoke, MethodHandleInvoke ->
           view.getMethod(idf.parseMethodSignature(mappedTarget)).isPresent();
       case FieldSet, FieldGet -> view.getField(idf.parseFieldSignature(mappedTarget)).isPresent();
       case ClassForName, ArrayNewInstance -> true;

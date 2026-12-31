@@ -23,6 +23,7 @@ public enum ReflectionKind {
   ClassNewInstance,
   ConstructorNewInstance,
   MethodInvoke,
+  MethodHandleInvoke,
   FieldSet,
   FieldGet,
   MethodGet,
@@ -41,6 +42,8 @@ public enum ReflectionKind {
         return ConstructorNewInstance;
       case "Method.invoke":
         return MethodInvoke;
+      case "MethodHandle.invoke":
+        return MethodHandleInvoke;
       case "Method.getName":
         return MethodGet;
       case "Field.set*":
