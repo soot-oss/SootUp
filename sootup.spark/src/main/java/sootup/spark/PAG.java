@@ -70,7 +70,11 @@ public class PAG {
     } else if (source instanceof InstanceFieldRefNode) {
       return addEdge(source, target, PAGEdge.load());
     } else if (source instanceof AllocationNode) {
-      return addEdge(source, target, PAGEdge.allocation());
+      // x.f = "constant" writes to the heap, like a store from a variable
+      return addEdge(
+          source,
+          target,
+          target instanceof InstanceFieldRefNode ? PAGEdge.store() : PAGEdge.allocation());
     } else {
       log.error("Invalid edge type for source: {} -> target: {}", source, target);
       return false;
