@@ -22,6 +22,7 @@ package sootup.core.util.printer;
  * #L%
  */
 
+import java.util.Locale;
 import sootup.core.jimple.common.stmt.Stmt;
 import sootup.core.jimple.javabytecode.stmt.JSwitchStmt;
 
@@ -64,7 +65,7 @@ public class LegacyJimplePrinter extends NormalStmtPrinter {
   @Override
   public void modifier(String modifier) {
     handleIndent();
-    String legacyModifier = modifier.toLowerCase().replace("varargs", "transient");
+    String legacyModifier = modifier.toLowerCase(Locale.ROOT).replace("varargs", "transient");
     output.append(legacyModifier);
   }
 }
